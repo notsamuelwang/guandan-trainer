@@ -542,38 +542,46 @@ function createGD(packs) {
     while (g.s.phase === 1) g.act(g.best());
     return (g.s.result.win === s.cur % 2 ? 1 : -1) * g.s.result.gain;
   }
-  // A network score difference alone cannot establish that somebody lost
-  // levels. Play both choices to the end on the same independent public deals.
-  function comparePlay(s, trace, recommended, played, full) {
-    const n = forecastCount;
-    const draw = forecastDeals(s, trace, n, reviewSalt);
-    // Keep the previous early-game stream, including its legal menu draw.
-    const legal = useRollouts(s) ? [] : simulationAt(s, trace, draw()).options();
-    const ids = [recommended, played].map((m) => legal.findIndex((a) => same(a, m)));
-    // The normal search uses the hand score. Include a second check of
-    // actual rank progress near A, where several wins can advance equally.
-    const capped = full && s.level !== 12 && s.levels.some((x) => x >= 10);
-    const results = [];
-    const fast = ids.every((i) => i >= 0);
-    if (fast) prepare(s, trace, evaluate(s, trace, legal));
+  // Recreate the same ordered public deals for each move, even when the
+  // worker has already evaluated a different action or another position.
+  function reviewScores(s, trace, move) {
+    const late = useRollouts(s);
+    const draw = forecastDeals(s, trace, forecastCount, reviewSalt);
+    // Preserve the earlier sample stream, including the initial legal menu draw.
+    const legal = late ? [] : simulationAt(s, trace, draw()).options();
+    const idx = legal.findIndex((a) => same(a, move));
+    if (idx >= 0) prepare(s, trace, evaluate(s, trace, legal));
     try {
       leadRollout = 43;
-      for (let j = 0; j < n; j++) {
+      return Array.from({ length: forecastCount }, () => {
         const hands = draw();
-        if (fast) {
-          const dest = new Uint8Array(solver.memory.buffer, solver.samples(), 162);
-          for (let r = 0; r < 3; r++) dest.set(hands[(s.cur + 1 + r) % 4], r * 54);
-          solver.draw_joint(0);
-          results.push([solver.roll(ids[0], 432), solver.roll(ids[1], 432)]);
-        } else
-          results.push([
-            playToEnd(s, trace, hands, recommended),
-            playToEnd(s, trace, hands, played),
-          ]);
-      }
+        if (idx < 0) return playToEnd(s, trace, hands, move);
+        const dest = new Uint8Array(solver.memory.buffer, solver.samples(), 162);
+        for (let r = 0; r < 3; r++) dest.set(hands[(s.cur + 1 + r) % 4], r * 54);
+        solver.draw_joint(0);
+        return solver.roll(idx, 432);
+      });
     } finally {
       leadRollout = false;
     }
+  }
+  function reviewAction(s, trace, move, verify) {
+    const scores = verify || useRollouts(s) ? reviewScores(s, trace, move) : null;
+    const outlook = estimate(s, trace, move, false, scores);
+    const remaining = s.hand.slice();
+    for (const card of move[2]) remaining.splice(remaining.indexOf(card), 1);
+    return { scores, outlook, groups: groupHand(remaining, s.level) };
+  }
+  function comparePlay(s, trace, recommended, played, full) {
+    const a = reviewScores(s, trace, recommended);
+    const b = same(recommended, played) ? a : reviewScores(s, trace, played);
+    return compareScores(s, a, b, full);
+  }
+  function compareScores(s, first, second, full) {
+    const n = forecastCount;
+    if (first.length !== n || second.length !== n) throw Error('Unpaired coach samples');
+    const results = first.map((x, i) => [x, second[i]]);
+    const capped = full && s.level !== 12 && s.levels.some((x) => x >= 10);
     function summary(convert) {
       const d = results.map(([a, b]) => convert(a) - convert(b));
       const mean = d.reduce((a, b) => a + b, 0) / n;
@@ -582,8 +590,18 @@ function createGD(packs) {
     }
     const hand = summary((x) => x);
     const progress = capped ? summary((x) => rankChange(s, x)) : null;
-    const clear = (r) => r.mean >= 0.1 && r.mean > 1.65 * r.se;
-    return { n, hand, progress, close: !clear(hand) || !!(progress && !clear(progress)) };
+    // A sampled finish can have a big policy gap despite an uncertain
+    // advantage. Limit the penalty to the part supported by the paired deals.
+    const bound = (r) => Math.max(0, r.mean - 1.65 * r.se);
+    const supported = useRollouts(s) ? bound(hand) : null;
+    const clear = (r) => (supported == null ? r.mean >= 0.1 && bound(r) > 0 : bound(r) >= 0.1);
+    return {
+      n,
+      hand,
+      progress,
+      supported,
+      close: !clear(hand) || !!(progress && !clear(progress)),
+    };
   }
 
   // Start work during the bot delay or while a person considers their move.
@@ -591,11 +609,14 @@ function createGD(packs) {
   const decisions = new WeakMap(),
     jobs = new Map();
   let worker,
+    reviewWorker,
     sequence = 0;
   function startWorker() {
-    if (worker !== undefined) return worker;
-    worker = null;
-    if (typeof Worker === 'undefined') return;
+    if (worker === undefined) worker = createWorker(jobs);
+    return worker;
+  }
+  function createWorker(pending) {
+    if (typeof Worker === 'undefined') return null;
     const url = URL.createObjectURL(
       new Blob(
         [
@@ -604,28 +625,41 @@ function createGD(packs) {
           ')(',
           JSON.stringify(packs),
           ');',
-          'onmessage=({data:{id,args,check}})=>postMessage({id,result:(check?GD.comparePlay:GD.search)(...args)});',
+          'onmessage=({data:{id,args,check,preview}})=>postMessage({id,result:(preview?GD.reviewAction:check?GD.comparePlay:GD.search)(...args)});',
         ],
         { type: 'text/javascript' },
       ),
     );
     try {
-      worker = new Worker(url);
-      worker.onmessage = ({ data: { id, result } }) => {
-        jobs.get(id)?.(result);
-        jobs.delete(id);
+      const instance = new Worker(url);
+      instance.onmessage = ({ data: { id, result } }) => {
+        pending.get(id)?.(result);
+        pending.delete(id);
       };
-      worker.onerror = () => {
-        worker?.terminate();
-        worker = null;
-        for (const resolve of jobs.values()) resolve(null);
-        jobs.clear();
+      instance.onerror = () => {
+        instance.terminate();
+        if (instance === worker) worker = null;
+        if (instance === reviewWorker) reviewWorker = null;
+        for (const resolve of pending.values()) resolve(null);
+        pending.clear();
       };
+      return instance;
     } catch {
+      return null;
     } finally {
       URL.revokeObjectURL(url);
     }
-    return worker;
+  }
+  // Speculative reviews must never hold up the next player's search.
+  const reviewJobs = new Map();
+  function previewAction(...args) {
+    if (reviewWorker === undefined) reviewWorker = createWorker(reviewJobs);
+    if (!reviewWorker) return null;
+    const id = ++sequence;
+    return new Promise((resolve) => {
+      reviewJobs.set(id, resolve);
+      reviewWorker.postMessage({ id, args, preview: true });
+    });
   }
   async function checkPlay(...args) {
     if (startWorker()) {
@@ -887,7 +921,17 @@ function createGD(packs) {
   // Use only public information for the deals. Preserve the physical copies
   // already fixed by the tribute and the exact remaining counts for every seat.
   function useRollouts(s) {
-    return s.phase === 1 && s.counts.reduce((a, b) => a + b, 0) <= 33;
+    if (s.phase !== 1) return false;
+    const total = s.counts.reduce((a, b) => a + b, 0);
+    // Two plays from empty can be decisive even with long opposing hands.
+    // Select the method once, before considering any individual action.
+    return (
+      total <= 33 ||
+      (total <= 56 &&
+        s.hand.length <= 12 &&
+        !s.out.length &&
+        groupHand(s.hand, s.level).length <= 2)
+    );
   }
   function forecastDeals(s, trace, n, salt = 0) {
     if (!useRollouts(s)) return sampleDeals(s, trace, salt);
@@ -1088,14 +1132,14 @@ function createGD(packs) {
     const sum = weights.reduce((a, b) => a + b, 0);
     for (let i = 0; i < 6; i++) prob[i] = weights[i] / sum;
   }
-  function estimate(s, trace, move = null, raw = false) {
+  function estimate(s, trace, move = null, raw = false, scores = null) {
     const returning = s.phase === 0 && move?.[0] === 11;
     if (s.phase !== 1 && !returning) return null;
     // Choose the estimator before the action. Crossing the boundary while
     // playing a move never changes the sample size for one branch alone.
     const late = useRollouts(s),
       n = forecastCount;
-    const draw = forecastDeals(s, trace, n, late ? reviewSalt : 0),
+    const draw = late && scores ? null : forecastDeals(s, trace, n, late ? reviewSalt : 0),
       x = observation(s, trace);
     const before = !move && !raw && s.phase === 1;
     let basis,
@@ -1126,6 +1170,10 @@ function createGD(packs) {
     const prob = [0, 0, 0, 0, 0, 0];
     let order = s.out;
     for (let i = 0; i < n; i++) {
+      if (late && scores) {
+        prob[levels.indexOf(scores[i])] += 1 / n;
+        continue;
+      }
       const hands = draw();
       let obs = x,
         actor = s.cur;
@@ -1242,6 +1290,9 @@ function createGD(packs) {
     expectedProgress,
     comparePlay,
     checkPlay,
+    previewAction,
+    reviewAction,
+    compareScores,
     search,
     belief,
     rel,

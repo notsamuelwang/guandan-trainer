@@ -2936,12 +2936,12 @@ dialog .switch button {
 }
 .highCounts {
   position: absolute;
-  top: 46px;
+  top: 43px;
   left: 22px;
   width: 54px;
   padding: 5px;
   display: grid;
-  gap: 3px;
+  gap: 2px;
   border: 1px solid #efe4ab38;
   border-radius: 11px;
   background: #042623a8;
@@ -2953,7 +2953,7 @@ dialog .switch button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: clamp(16px, 4.6cqh, 21px);
+  height: clamp(14px, 3.9cqh, 19px);
   gap: 3px;
   padding-right: 2px;
 }
@@ -2973,8 +2973,14 @@ dialog .switch button {
   background: #f9f4e6;
 }
 .rankTally:is([data-rank='13'], [data-rank='14']) b {
-  font-size: 11px;
-  letter-spacing: -0.04em;
+  color: #111820;
+}
+.rankTally[data-rank='wild'] b {
+  background: #c25318;
+  color: #fff9ec;
+  font:
+    800 12px/1 system-ui,
+    sans-serif;
 }
 .rankTally[data-rank='14'] b {
   color: #ba2126;
@@ -3009,10 +3015,6 @@ dialog .switch button {
   color: var(--gold);
   font-weight: 750;
 }
-.countDetails tfoot {
-  font-size: 13px;
-  color: var(--mild);
-}
 @container (height < 375px) {
   .highCounts {
     left: 16px;
@@ -3022,7 +3024,7 @@ dialog .switch button {
     gap: 2px;
   }
   .rankTally {
-    height: clamp(14px, 5.3cqh, 18px);
+    height: clamp(12px, 4cqh, 15px);
   }
   .rankTally strong {
     font-size: 14px;
@@ -3051,7 +3053,7 @@ dialog .switch button {
     font-size: 12px;
     width: 18px;
   }
-  .rankTally:is([data-rank='13'], [data-rank='14']) b {
+  .rankTally[data-rank='wild'] b {
     font-size: 10px;
   }
   .rankTally strong {
@@ -3072,17 +3074,26 @@ dialog .switch button {
   .highCounts {
     top: 11px;
     left: 98px;
-    grid-template-columns: repeat(4, 1fr);
-    width: 168px;
+    grid-template-columns: repeat(5, 1fr);
+    width: 193px;
     gap: 6px;
   }
 }
 @container (height < 325px) and (545px < width < 725px) {
+  .rankTally b {
+    width: 15px;
+  }
+  .rankTally {
+    gap: 1px;
+  }
+  .felt:has(.highCounts) .lv {
+    left: 17px;
+  }
   .highCounts {
-    top: 4px;
-    left: 83px;
-    width: 135px;
-    gap: 3px;
+    top: 5px;
+    left: 82px;
+    width: 143px;
+    gap: 1px;
     padding-block: 3px;
   }
 }
@@ -3095,15 +3106,21 @@ dialog .switch button {
   }
 }
 @container ((height < 245px) and (width < 546px)) or ((height < 325px) and (width < 345px)) {
+  .felt:has(.highCounts) .lv {
+    top: 7px;
+  }
+  .felt:has(.highCounts) .lv b {
+    font-size: 16px;
+  }
   .highCounts {
-    top: 32px;
+    top: 26px;
     left: 14px;
     width: 70px;
-    gap: 2px 4px;
-    padding: 3px;
+    gap: 1px 4px;
+    padding: 2px 3px;
   }
   .rankTally {
-    height: 13px;
+    height: 12px;
   }
   .rankTally strong {
     font-size: 12px;
