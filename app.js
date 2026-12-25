@@ -377,27 +377,28 @@ function face(c, lv, i) {
         `data-i="${i}" aria-label="${cardName(c)}${wild ? ' wild' : ''}" aria-pressed="${selected.includes(i)}"`,
       );
 }
-// The same order applies within every rank, including the level heart.
+// The wild is always the bottom card in the level stack.
 // Reverse only the rank columns. Never reorder a rules-engine move in place.
 const suitPriority = [3, 2, 1, 0]; // indexed by ♠ ♥ ♣ ♦
-const bySuit = (a, b) => suitPriority[a % 4] - suitPriority[b % 4];
-function displayCards(cards) {
+const suitOrder = (c, lv) => (c === lv * 4 + 1 ? 4 : suitPriority[c % 4]);
+const bySuit = (a, b, lv) => suitOrder(a, lv) - suitOrder(b, lv);
+function displayCards(cards, lv) {
   const groups = new Map();
   for (const card of cards) {
     const rank = rk(card);
     if (!groups.has(rank)) groups.set(rank, []);
     groups.get(rank).push(card);
   }
-  return Array.from(groups.values()).flatMap((group) => group.sort(bySuit));
+  return Array.from(groups.values()).flatMap((group) => group.sort((a, b) => bySuit(a, b, lv)));
 }
 const mini = (cs, lv) =>
-  `<span class="mini ${cs.length > 6 ? 'many' : ''}">${displayCards(cs)
+  `<span class="mini ${cs.length > 6 ? 'many' : ''}">${displayCards(cs, lv)
     .map((c) => face(c, lv))
     .join('')}</span>`;
 function sorted(s) {
   const strength = (c) => (rk(c) === s.level ? 12.5 : rk(c));
   const sign = sortBy === 'asc' ? 1 : -1;
-  return [...s.hand].sort((a, b) => sign * (strength(a) - strength(b)) || bySuit(a, b));
+  return [...s.hand].sort((a, b) => sign * (strength(a) - strength(b)) || bySuit(a, b, s.level));
 }
 function sortControl() {
   const label = sortNames[sortBy];
@@ -550,6 +551,13 @@ function run() {
   }
 }
 const receivedCard = (c) => (c >= 52 ? 'a ' + cardName(c).toLowerCase() : cardName(c));
+function cancelledText(s) {
+  const names = GD.cancelledPayers(s).map((p) => who(p));
+  if (!names.length) return '';
+  if (names.length === 1) return names[0] + ' started with both big jokers.';
+  if (names.includes('You')) return 'Your team started with both big jokers.';
+  return names.join(' and ') + ' started with both big jokers between them.';
+}
 function showTribute(reviewing = false) {
   // During rewind only show exchanges that have happened in this frame.
   const s = view === 'lookback' ? lookback.frames[lookback.pos].s : current();
@@ -572,7 +580,7 @@ function showTribute(reviewing = false) {
     s.phase === 0
       ? '<p class="muted">Each recipient returns a non-wild card of 10 or lower.</p>'
       : '';
-  const message = s.anti ? '<p>Tribute cancelled by the two big jokers.</p>' : list + hint;
+  const message = s.anti ? '<p>Tribute cancelled. ' + cancelledText(s) + '</p>' : list + hint;
   modal(
     'Hand ' + s.round + ' · Tribute',
     `<div class="stack">${message}${reviewing ? btn('close', 'Done', 'primary') : btn('acceptGift', 'Continue', 'primary')}</div>`,
@@ -644,6 +652,7 @@ function countDetails() {
   const frame = view === 'lookback' ? lookback.frames[lookback.pos] : null;
   const s = frame ? frame.s : current();
   const high = highCounts(s, frame ? table.trace.slice(0, frame.count) : table.trace);
+  const cancelled = cancelledText(s);
   const line = ({ label, held, used, left }) =>
     `<tr><th scope="row">${label}</th><td>${held}</td><td>${used}</td><td>${left}</td></tr>`;
   modal(
@@ -652,6 +661,7 @@ function countDetails() {
     <p>The numbers on the table show how many cards are left in the other three hands combined, including your partner’s.</p>
     <table class="countDetails"><thead><tr><th>Rank</th><th>Yours</th><th>Played</th><th>Left</th></tr></thead>
     <tbody>${high.map(line).join('')}</tbody></table>
+    ${cancelled ? '<small>Tribute cancelled. ' + cancelled + '</small>' : ''}
     <small>配 counts the two ${ranks[s.level]}♥ wilds. The ${ranks[s.level]} row counts only spades, clubs and diamonds.</small>
     ${btn('close', 'Done', 'primary')}</div>`,
     'counts',
@@ -745,43 +755,75 @@ const forecastPage = 5;
 function forecastRows(f, compare) {
   const { ranked, move, value, selected } = f;
   const find = (m) => m && ranked.find((x) => same(x.m, m));
-  const order = [move, compare, find(value?.baseline)];
-  for (const item of f.attempts || []) order.push(find(item.note.m));
-  order.push(
-    ranked.find((r) => !r.m[0]),
-    ...ranked,
-  );
-  const visible = [...new Set(order.filter(Boolean))].slice(0, f.forecastLimit || forecastPage);
-  if (!visible.includes(selected)) visible[visible.length - 1] = selected;
-  return visible;
+  // Keep the first page intact. Include comparisons below it without
+  // displacing a higher-ranked play or counting the same move twice.
+  const visible = new Set(ranked.slice(0, forecastPage));
+  for (const row of [move, compare, find(value?.baseline), ranked.find((x) => !x.m[0])])
+    if (row) visible.add(row);
+  for (const item of f.attempts || []) {
+    const row = find(item.note.m);
+    if (row) visible.add(row);
+  }
+  visible.add(selected);
+  for (const row of ranked) {
+    if (visible.size >= (f.forecastLimit || forecastPage)) break;
+    visible.add(row);
+  }
+  return ranked.filter((row) => visible.has(row));
 }
 function forecastNumbers(v) {
   return v ? [evNum(v.ev), chance(v.win), chance(v.sweep)] : ['…', '…', '…'];
 }
-// Additional forecasts fill in after the review has painted. Share work
-// across selections and stop scheduling as soon as this table is replaced.
-const loadingForecasts = new WeakMap();
+// Never show a provisional penalty. Every alternative uses the same cutoff,
+// paired deals, progress cap and rounding as a committed move.
+function forecastRating(f, row) {
+  if (row === f.move) return noteRating(f.note);
+  if (row === f.best) return 'Best';
+  const gap = Math.max(0, f.topScore - row.q);
+  let check;
+  if (f.s.phase && needsReview(gap)) {
+    if (!f.best.scores || !row.scores) return null;
+    check = GD.compareScores(f.s, f.best.scores, row.scores, f.game);
+  }
+  return noteRating({ gap: gradeGap(gap, check), check });
+}
+function setPreview(row, data) {
+  row.outlook ??= data.outlook;
+  if (data.groups) row.groups ??= data.groups;
+  if (data.scores) row.scores = data.scores;
+}
+// Reuse the turn's previews, including any check still running when the
+// player opened the coach. Stop queuing rows after a screen change.
 async function fillForecasts(f, body) {
   if (!body) return;
-  for (const tr of body.querySelectorAll('tr[aria-busy]')) {
-    if (!body.isConnected || feedback !== f) return;
-    const choice = f.ranked[Number(tr.dataset.index)];
-    if (!choice.outlook) {
-      let pending = loadingForecasts.get(choice);
-      if (!pending) {
-        pending = GD.previewAction(f.s, f.trace, choice.m, false);
-        if (pending) loadingForecasts.set(choice, pending);
-      }
-      const data = pending ? await pending : null;
-      if (!data) await new Promise(requestAnimationFrame);
-      if (!body.isConnected || feedback !== f) return;
-      choice.outlook ??= data?.outlook || GD.estimate(f.s, f.trace, choice.m);
-      if (data?.groups) choice.groups ??= data.groups;
+  const current = () => body.isConnected && feedback === f;
+  const load = async (row, verify) => {
+    const entry = (f.preview ??= previewCache(f.s, f.trace));
+    let data = await previewMove(entry, row.m, verify);
+    if (!current()) return;
+    if (!data) {
+      await new Promise(requestAnimationFrame);
+      if (!current()) return;
+      data = GD.reviewAction(f.s, f.trace, row.m, verify);
+      entry.ready.set(row.m.join(), data);
     }
+    setPreview(row, data);
+  };
+  for (const tr of body.querySelectorAll('tr[aria-busy]')) {
+    if (!current()) return;
+    const choice = f.ranked[Number(tr.dataset.index)];
+    const verify = !forecastRating(f, choice);
+    if (verify && !f.best.scores) await load(f.best, true);
+    if (!current()) return;
+    if (!choice.outlook || (verify && !choice.scores)) await load(choice, verify);
+    if (!current()) return;
     const labels = forecastNumbers(choice.outlook);
     tr.querySelectorAll('td b').forEach((cell, i) => {
       cell.innerHTML = labels[i];
     });
+    const grade = forecastRating(f, choice);
+    tr.querySelector('.forecastIcon').innerHTML = medal(grade);
+    tr.querySelector('.forecastGrade').textContent = grade;
     tr.removeAttribute('aria-busy');
   }
 }
@@ -796,8 +838,9 @@ function compareValues(f, compare) {
   const label = (c) => playName(c.m, s.level);
   const line = (c) => {
     const i = ranked.indexOf(c),
-      active = c === selected;
-    const cards = displayCards(c.m[2]).map(cardName).join(' ');
+      active = c === selected,
+      grade = forecastRating(f, c);
+    const cards = displayCards(c.m[2], s.level).map(cardName).join(' ');
     const duplicate = choices.some((other) => other !== c && label(c) === label(other));
     const wild = c.m[2].includes(s.level * 4 + 1) && c.m[0] > 1 && c.m[0] !== 11;
     const text =
@@ -807,8 +850,10 @@ function compareValues(f, compare) {
       (value?.baseline && c !== best && same(c.m, value.baseline)
         ? `<small>${value.basis === 'finish' ? 'Go out' : 'Network pick'}</small>`
         : '');
-    return `<tr class="forecastMove${active ? ' afterEV' : ''}" data-index="${i}" ${c.outlook ? '' : 'aria-busy="true"'}>
-     <th scope="row">${btn('forecast:' + i, text, 'forecastPick', `aria-pressed="${active}" title="${esc(cards || label(c))}"`)}</th>
+    const content = `<span class="forecastIcon">${grade ? medal(grade) : ''}</span>
+      <span>${text}<small>#${i + 1} · <span class="forecastGrade">${grade || 'Checking…'}</span>${c === move ? ' · You' : ''}</small></span>`;
+    return `<tr class="forecastMove${active ? ' afterEV' : ''}" data-index="${i}" ${c.outlook && grade ? '' : 'aria-busy="true"'}>
+     <th scope="row">${btn('forecast:' + i, content, 'forecastPick', `aria-pressed="${active}" title="${esc(cards || label(c))}"`)}</th>
      ${forecastNumbers(c.outlook)
        .map((v) => `<td><b>${v}</b></td>`)
        .join('')}</tr>`;
@@ -819,10 +864,10 @@ function compareValues(f, compare) {
   const progress = f.game ? GD.expectedProgress(s, prediction.prob) : null;
   const remaining = ranked.length - choices.length;
   const more =
-    ranked.length > forecastPage
+    remaining || f.forecastLimit
       ? `<div class="forecastMore">
     ${remaining ? btn('moreForecasts', 'Show ' + Math.min(forecastPage, remaining) + ' more', 'thin') : ''}
-    ${choices.length > forecastPage ? btn('fewerForecasts', 'Show fewer', 'thin') : ''}
+    ${f.forecastLimit ? btn('fewerForecasts', 'Show fewer', 'thin') : ''}
     <small>${choices.length} of ${ranked.length}</small></div>`
       : '';
   return `<div class="forecast"><div class="forecastScroll"><table aria-label="Expected results for your team">
@@ -1202,6 +1247,8 @@ const gradeBands = [
   [0.27, 'Mistake', 'A clearer loss of value'],
   [0.58, 'Blunder', 'A large missed opportunity'],
 ];
+const gradeGap = (gap, check) =>
+  check?.close ? 0 : Math.round(Math.min(gap, check?.supported ?? Infinity) * 10000) / 10000;
 const needsReview = (gap) => gap >= gradeBands[2][0];
 const rating = (gap) => gradeBands.findLast(([min]) => Math.max(0, gap) >= min)[1];
 const points = (gap) => Math.max(0, Math.round(100 - 100 * Math.max(0, gap - 0.1)));
@@ -1362,6 +1409,7 @@ function analyze(g, m, coaching = true, savedNote = null) {
     s,
     game: g.game,
     ranked,
+    topScore: top.q,
     best,
     move,
     gap,
@@ -1599,6 +1647,9 @@ function explain({ s, best, move, gap, ranked, note, game, trace }) {
 // and run separately from bot search. Never enqueue the whole legal menu.
 const previews = new WeakMap();
 let lastReport;
+function previewCache(publicView, trace) {
+  return { publicView, trace, ready: new Map(), pending: new Map() };
+}
 function prepareTurn(g, thinking) {
   const state = g.s;
   if (!pref.coach || series || !mine() || state.phase !== 1 || g.options().length < 2) return;
@@ -1606,10 +1657,7 @@ function prepareTurn(g, thinking) {
   if (previous && previous.leadSearch === g.leadSearch) return;
   const entry = {
     leadSearch: g.leadSearch,
-    publicView: g.view(state.cur),
-    trace: g.trace.slice(),
-    ready: new Map(),
-    pending: new Map(),
+    ...previewCache(g.view(state.cur), g.trace.slice()),
   };
   previews.set(state, entry);
   const current = () =>
@@ -1629,10 +1677,11 @@ function prepareTurn(g, thinking) {
     if (!current() || checking || !pref.coach) return;
     if (pass) await previewMove(entry, pass);
     if (!current() || checking || !pref.coach) return;
-    const top = g.score().slice(0, 3);
+    const ranked = g.score();
+    const top = ranked.filter((row) => !same(row.m, best)).slice(0, forecastPage - 1);
     for (const row of top) {
       if (!current() || checking || !pref.coach) return;
-      if (!entry.ready.has(row.m.join())) await previewMove(entry, row.m, false);
+      await previewMove(entry, row.m, needsReview(ranked[0].q - row.q));
     }
   });
 }
@@ -1680,12 +1729,10 @@ function prioritizeMove(state, m) {
 }
 function attachPreviews(report, entry) {
   if (!entry) return;
+  report.preview = entry;
   for (const row of report.ranked) {
     const data = entry.ready.get(row.m.join());
-    if (data) {
-      row.outlook = data.outlook;
-      if (data.groups) row.groups = data.groups;
-    }
+    if (data) setPreview(row, data);
   }
 }
 async function checkDecision(report, entry) {
@@ -1747,9 +1794,7 @@ function commitMove(m, report, elapsed, check) {
     solver: 54,
     search: m[0] === 11 ? 'return' : table.decision().stage,
     ...(check && { check: { ...check, policyGap: +report.gap.toFixed(4) } }),
-    gap: check?.close
-      ? 0
-      : Math.round(Math.min(report.gap, check?.supported ?? Infinity) * 10000) / 10000,
+    gap: gradeGap(report.gap, check),
     ms: elapsed,
     hint: hinted,
     retry: attempt.retryAt === table.log.length,
@@ -1916,9 +1961,9 @@ function showFeedback() {
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? (f.attempts ? 'Review' : 'Decision review') : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
  ${attemptTabs(f)}
  <div class="box stack"><div class="row">${scoreLabel(n.gap, n.check)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
- <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + (s.last[0] === 1 ? '' : ' · ' + displayCards(s.last[2]).map(cardName).join(' ')) : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
+ <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + (s.last[0] === 1 ? '' : ' · ' + displayCards(s.last[2], s.level).map(cardName).join(' ')) : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
  <p>${!s.phase ? receivedText(s) + ' ' : ''}${explain(f)}</p></div>
- <div><small>${s.phase ? 'Tap a play' : 'Tap a return'} to compare forecasts.</small>
+ <div><small>${s.phase ? 'Ranked by the coach. Tap a play' : 'Ranked by EV. Tap a return'} to compare.</small>
  ${block(move, (s.phase ? 'Your play' : 'Your return') + (single ? ' · Coach pick' : ''))}${compare ? block(compare, single ? 'Alternative' : pickLabel(f)) : ''}</div>
  ${compareValues(f, compare)}
  <div class="line after">${remainder(s, r)}</div>
@@ -2854,7 +2899,7 @@ async function dispatch(action) {
       if (a === 'forecast') f.selected = f.ranked[Number(v)];
       else
         f.forecastLimit =
-          a === 'moreForecasts' ? (f.forecastLimit || forecastPage) + forecastPage : forecastPage;
+          a === 'moreForecasts' ? pane.querySelectorAll('.forecastMove').length + forecastPage : 0;
       showFeedback();
       const next = app.querySelector('.forecastScroll');
       next.scrollTop =

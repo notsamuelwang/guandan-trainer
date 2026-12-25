@@ -814,6 +814,13 @@ function createGD(packs) {
       return hands;
     };
   }
+  // In a sweep the two payers can split the jokers or hold both in one hand.
+  // No other distribution is public. After the hand, result is the new order.
+  function cancelledPayers(s) {
+    if (!s.anti || s.phase !== 1) return [];
+    const order = s.result.order;
+    return order.slice(order[0] % 2 === order[1] % 2 ? 2 : 3);
+  }
   // A payer cannot still hold a stronger natural card than
   // the one they gave. The rules engine breaks equal ranks by lowest card ID.
   const strength = (c, lv) => (c >= 52 ? rk(c) + 1 : rk(c) === lv ? 13 : rk(c));
@@ -827,8 +834,7 @@ function createGD(packs) {
     if (s.anti) {
       // Cancellation reveals both big jokers were on the paying side.
       // Only the previous fourth place pays unless teammates swept.
-      const order = s.result.order;
-      const payers = order.slice(order[0] % 2 === order[1] % 2 ? 2 : 3);
+      const payers = cancelledPayers(s);
       for (let p = 0; p < 4; p++) if (!payers.includes(p)) limit[p] = priority(53) - 1;
     }
     // Known transfers are already fixed. Fill the most restricted seats
@@ -1301,6 +1307,7 @@ function createGD(packs) {
     observation,
     evaluate,
     estimate,
+    cancelledPayers,
     sampleDeals,
     forecastDeals,
     forecast,

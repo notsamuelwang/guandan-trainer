@@ -3186,7 +3186,10 @@ dialog .switch button {
   padding-right: 0;
 }
 .forecastPick {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
   width: 100%;
   text-align: left;
   line-height: 1.2;
@@ -3194,6 +3197,28 @@ dialog .switch button {
   border-radius: 5px;
   padding: 5px 0;
   font-weight: 600;
+}
+.forecastIcon,
+.forecastIcon .medal {
+  display: inline-flex;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.forecastIcon .medal {
+  font-size: 12px;
+}
+.forecastIcon .icon {
+  width: 14px;
+  height: 14px;
+}
+.forecastIcon:empty {
+  background: #ffffff0d;
+  border-radius: 50%;
+}
+.forecastPick > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .forecastPick small {
   display: block;
@@ -3206,6 +3231,9 @@ dialog .switch button {
   font-size: 0.8em;
   line-height: 1;
   color: #ffae79;
+}
+.forecastGrade {
+  white-space: nowrap;
 }
 .forecastMove[aria-busy] td {
   color: var(--mild);
