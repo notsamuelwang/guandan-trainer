@@ -117,6 +117,7 @@ let pref = {
   mode: 'single',
   coach: true,
   countHelper: false,
+  leadSearch: true,
   sound: true,
   touch: true,
   speed: 1500,
@@ -236,7 +237,7 @@ function settings() {
   modal(
     'Settings',
     `<div class="stack"><label class="small">Player name<input id="name" class="field" maxlength="20" value="${esc(pref.name)}"></label>
- <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('countHelper', 'Count helper', 'layers', 'Aces, level cards and jokers in other hands') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
+ <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('countHelper', 'Count helper', 'layers', 'Aces, level cards and jokers in other hands') + toggle('leadSearch', 'Bomb search', 'chart', 'Check 32 deals on some leads with 6–12 cards') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
  <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
  ${timingPicker('speed', 'Time between bot plays', playDelays)}
  ${timingPicker('passSpeed', 'Time before bot passes', passDelays)}
@@ -283,7 +284,7 @@ function help() {
         ],
         [
           'Reading the coach',
-          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. V18 ranks your moves and hybrid search checks close decisions. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
+          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. V18 ranks your moves and hybrid search checks close decisions. With Bomb search on, the coach and bots also compare spending a bomb or straight flush with keeping it on some leads. They play out each option on the same 32 possible deals. This can take longer. The EV display uses a separate forecast. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
         ],
       ]
         .map(
@@ -491,6 +492,7 @@ function run() {
   enter();
   if (table.s.phase >= 2) return finishHand();
   if (feedback) return showFeedback();
+  table.leadSearch = pref.leadSearch;
   board();
   if (attempt.showGift) return showTribute();
   const state = table.s,
@@ -1391,7 +1393,7 @@ function debugReport(f) {
     build: document.documentElement.dataset.build,
     engine: engineIDs,
     policy: note.policy === 18 ? 18 : 6,
-    search: ['policy', 'early', 'middle', 'late', 'forced'].includes(note.search)
+    search: ['policy', 'early', 'middle', 'late', 'lead', 'forced'].includes(note.search)
       ? note.search
       : 'none',
     mode: f.key ? 'puzzle' : f.game ? 'full' : 'single',
@@ -1486,7 +1488,7 @@ function showFeedback() {
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
  <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
- <div><small>${s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</small>
+ <div><small>${s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}</small>
  <p>${explain(f)}</p></div>
  <div><small>Tap a play to compare forecasts.</small>
  ${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
@@ -2076,7 +2078,8 @@ function dismiss() {
     attempt.showGift = false;
     saveGame();
   }
-  if (view === 'table' && (!mine() || gift || pref.auto)) run();
+  if (view === 'table' && (!mine() || gift || pref.auto || table.leadSearch !== pref.leadSearch))
+    run();
   else if (view === 'table' && settingsOpen) board();
 }
 function leave() {
@@ -2092,6 +2095,33 @@ function leave() {
 }
 async function dispatch(action) {
   const [a, v] = action.split(':');
+  // An early tap should reuse the worker's result, not run the same rollouts
+  // a second time on the UI thread. Discard taps on a superseded hand or selection.
+  if (view === 'table' && mine() && ['hint', 'play', 'use'].includes(a) && table.s.phase === 1) {
+    const state = table.s,
+      selection = $('read')?.firstElementChild,
+      label = selection?.textContent,
+      panel = sheet.firstElementChild;
+    const pending = table.think();
+    if (pending) {
+      const later = setTimeout(() => {
+        if (selection?.isConnected && !sheet.open) selection.textContent = 'Checking moves…';
+      }, 140);
+      try {
+        await pending;
+      } finally {
+        clearTimeout(later);
+        if (selection?.isConnected) selection.textContent = label;
+      }
+      if (
+        view !== 'table' ||
+        table.s !== state ||
+        !selection?.isConnected ||
+        (a === 'use' ? !sheet.open || sheet.firstElementChild !== panel : sheet.open)
+      )
+        return;
+    }
+  }
   switch (a) {
     case 'close':
       dismiss();

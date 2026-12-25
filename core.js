@@ -159,7 +159,8 @@ function createGD(packs) {
   }
   // The solver is independent of the real table. The only inputs are one
   // view, the public trace and the legal actions generated for that view.
-  let solver;
+  let solver,
+    leadRollout = false;
   function initSearch() {
     if (solver) return;
     new Uint8Array(net.memory.buffer, net.search_weights(), 189303 * 4).set(decode(packs[5]));
@@ -174,10 +175,14 @@ function createGD(packs) {
           for (let i = 0; i < n; i += 256) {
             const count = Math.min(n - i, 256);
             buf.set(bytes(actions + 56 * i, count * 56), 132);
-            const row = new Float32Array(net.memory.buffer, net.rollout(count), count);
+            // The short-lead check uses the full V18 policy on every simulated
+            // turn. Ordinary hybrid search keeps the smaller V3 continuation.
+            const stride = leadRollout ? 33 : 1;
+            const ptr = leadRollout ? net.evaluate(count) : net.rollout(count);
+            const row = new Float32Array(net.memory.buffer, ptr, count * stride);
             for (let j = 0; j < count; j++)
-              if (row[j] > best) {
-                best = row[j];
+              if (row[j * stride] > best) {
+                best = row[j * stride];
                 picked = i + j;
               }
           }
@@ -235,7 +240,82 @@ function createGD(packs) {
     new Float32Array(solver.memory.buffer, solver.belief(), 324).set(z);
     new Float32Array(solver.memory.buffer, solver.scores(), rows.length).set(rows.map((r) => r.q));
   }
-  function search(s, trace, moves, seed) {
+  // Guandan Lab leads27. An alternative must leave the exact cards of the
+  // bomb intact, including duplicate cards and any level hearts it uses.
+  function leadChoices(s, rows, rank) {
+    if (s.last || s.hand.length < 6 || s.hand.length > 12 || s.counts.includes(0)) return [];
+    const best = rank[0],
+      kind = rows[best].m[0];
+    const bomb =
+      kind === 8 || kind === 9
+        ? best
+        : kind > 0 && kind < 8
+          ? rank.find((i) => rows[i].m[0] === 9)
+          : undefined;
+    if (bomb === undefined || rows[bomb].f[0] <= 0.21) return [];
+    const free = new Uint8Array(54);
+    for (const c of s.hand) free[c]++;
+    for (const c of rows[bomb].m[2]) free[c]--;
+    const keeps = rank.filter((i) => {
+      const [k, , cards] = rows[i].m;
+      if (k < 1 || k > 7) return false;
+      const left = free.slice();
+      return cards.every((c) => left[c]-- > 0);
+    });
+    if (!keeps.length || (best !== bomb && !keeps.includes(best))) return [];
+    // Stable sort retains network order for ties in the remaining group count.
+    keeps.sort((a, b) => rows[a].f[0] - rows[b].f[0]);
+    const kinds = new Set(),
+      choices = new Set([best, bomb]);
+    for (const i of keeps) {
+      const k = rows[i].m[0];
+      if (kinds.has(k)) continue;
+      kinds.add(k);
+      choices.add(i);
+      if (kinds.size === 4) break;
+    }
+    return [...choices];
+  }
+  function checkLead(rows, seed, hybrid, choices) {
+    const before = hybrid.after,
+      arms = [...new Set([before, ...choices])],
+      worlds = 32;
+    const sums = arms.map(() => 0),
+      squares = arms.map(() => 0);
+    // draw() only samples the public position. roll() clones that same sample
+    // for each choice. 432 turns cover a whole double deck even with passes.
+    leadRollout = true;
+    try {
+      for (let j = 0; j < worlds; j++) {
+        solver.draw(seed, j);
+        const base = solver.roll(before, 432);
+        sums[0] += base;
+        for (let i = 1; i < arms.length; i++) {
+          const result = solver.roll(arms[i], 432);
+          sums[i] += result;
+          squares[i] += (result - base) ** 2;
+        }
+      }
+    } finally {
+      leadRollout = false;
+    }
+    // Compare each paired advantage to one standard error plus a small
+    // penalty for falling behind the original pick in the V18 ranking.
+    const ev = sums.map((n) => n / worlds);
+    let pick = 0,
+      margin = 0;
+    for (let i = 1; i < arms.length; i++) {
+      const delta = ev[i] - ev[0];
+      const error = Math.sqrt(Math.max(0, squares[i] / worlds - delta ** 2) / (worlds - 1));
+      const gain = delta - error - 0.1 * Math.max(0, rows[before].q - rows[arms[i]].q);
+      if (gain > margin) {
+        pick = i;
+        margin = gain;
+      }
+    }
+    return { stage: 'lead', before, after: arms[pick], worlds, arms, ev };
+  }
+  function search(s, trace, moves, seed, leadSearch = true) {
     const rows = evaluate(s, trace, moves, false, true);
     const rank = rows.map((r, i) => i).sort((i, j) => rows[j].q - rows[i].q);
     const before = rank[0],
@@ -245,26 +325,33 @@ function createGD(packs) {
       early = total > 56,
       late = total <= 22;
     const threshold = early ? 0.08 : late ? 1.3 : 0.145;
-    const gap = (i) => rows[before].q - rows[i].q;
-    if (gap(rank[1]) > threshold) return result;
+    const choices = leadSearch && !late ? leadChoices(s, rows, rank) : [];
+    const close = rows[before].q - rows[rank[1]].q <= threshold;
+    if (!close && !choices.length) return result;
     if (seed == null) {
       seed = 2166136261;
       for (const b of observation(s, trace)) seed = Math.imul(seed ^ b, 16777619);
     }
-    if (late) {
-      prepare(s, trace, rows);
-      return { ...result, stage: 'late', worlds: 40, after: solver.solve_late(before, seed) };
+    // A bomb check can qualify even if the best policy score is far ahead.
+    const gap = (i) => rows[before].q - rows[i].q;
+    const alts = [];
+    if (close && !late) {
+      // Skip suit permutations with identical base features, as in the lab.
+      for (const i of rank.slice(1)) {
+        if (gap(i) > 0.4 || alts.length === (early ? 1 : 3)) break;
+        if ([before, ...alts].some((j) => rows[j].base.every((x, k) => x === rows[i].base[k])))
+          continue;
+        if (!alts.length && gap(i) > threshold) break;
+        alts.push(i);
+      }
     }
-    // Skip suit permutations with identical base features, exactly as in the lab.
-    let alts = [];
-    for (const i of rank.slice(1)) {
-      if (gap(i) > 0.4 || alts.length === (early ? 1 : 3)) break;
-      if ([before, ...alts].some((j) => rows[j].base.every((x, k) => x === rows[i].base[k])))
-        continue;
-      alts.push(i);
-    }
-    if (!alts.length || gap(alts[0]) > threshold) return result;
+    if (!late && !choices.length && !alts.length) return result;
     prepare(s, trace, rows);
+    if (late) return { ...result, stage: 'late', worlds: 40, after: solver.solve_late(before, seed) };
+    const hybrid = alts.length ? checkClose(before, alts, gap, seed, early) : result;
+    return choices.length ? checkLead(rows, seed, hybrid, choices) : hybrid;
+  }
+  function checkClose(before, alts, gap, seed, early) {
     const n = early ? 16 : 36,
       depth = early ? 10 : 432;
     const delta = new Map(alts.map((i) => [i, []]));
@@ -336,9 +423,9 @@ function createGD(packs) {
   function decision(g, background = false) {
     const state = g.s;
     let entry = decisions.get(state);
-    if (!entry) {
-      const args = [g.view(state.cur), g.trace.slice(), g.options()];
-      entry = { args };
+    if (!entry || entry.leadSearch !== g.leadSearch) {
+      const args = [g.view(state.cur), g.trace.slice(), g.options(), undefined, g.leadSearch];
+      entry = { args, leadSearch: g.leadSearch };
       decisions.set(state, entry);
       if (args[2].length === 1) entry.result = { stage: 'forced', before: 0, after: 0, worlds: 0 };
     }
@@ -363,6 +450,7 @@ function createGD(packs) {
       this.seed = seed;
       this.lv = lv;
       this.game = game;
+      this.leadSearch = true;
       this.log = [];
       this.trace = [];
       this.w.start(seed, lv, +game);

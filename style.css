@@ -391,6 +391,7 @@ option {
 }
 .toggle {
   display: block;
+  flex-shrink: 0;
   width: 46px;
   height: 27px;
   position: relative;
