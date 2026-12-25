@@ -23,7 +23,19 @@ self.addEventListener('install', (e) =>
   e.waitUntil(
     caches
       .open(version)
-      .then((cache) => cache.addAll(files.map((file) => new Request(file, { cache: 'reload' }))))
+      .then(async (cache) => {
+        const release = version.slice(prefix.length);
+        await cache.addAll(
+          files.map((file) => new Request(file + '?build=' + release, { cache: 'reload' })),
+        );
+        for (const path of ['./', 'index.html']) {
+          const page = await cache.match(path, { ignoreSearch: true });
+          if (!page || !(await page.text()).includes('data-build="' + release + '"')) {
+            await caches.delete(version);
+            throw Error('Waiting for matching Guandan files');
+          }
+        }
+      })
       .then(() => self.skipWaiting()),
   ),
 );
@@ -46,4 +58,7 @@ self.addEventListener('fetch', (e) => {
         async (cache) => (await cache.match(e.request, { ignoreSearch: true })) || fetch(e.request),
       ),
   );
+});
+self.addEventListener('message', (e) => {
+  if (e.data === 'guandan-version') e.ports[0]?.postMessage(version.slice(prefix.length));
 });

@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id),
   app = $('app'),
   sheet = $('sheet');
 const glyph = {
+  reload: 'M20 10a8.3 8.3 0 1 0-1 7M20 4v6h-6',
   play: 'M6 4l13 8-13 8z',
   learn: 'M12 6Q6 2 2 5v14q4-3 10 0 6-3 10 0V5q-4-3-10 1v13',
   history: 'M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v6l3 2',
@@ -196,6 +197,21 @@ function close() {
   if (sheet.open) sheet.close();
   dialogName = '';
 }
+let updateReady = false,
+  checkingUpdate = false,
+  untouched = true;
+function reloadButton() {
+  return btn(
+    'reload',
+    ic('reload') +
+      (checkingUpdate ? 'Checking…' : updateReady ? 'Update ready · Reload Guandan' : 'Reload'),
+    'thin reloadApp',
+    checkingUpdate ? 'disabled' : '',
+  );
+}
+function appVersion() {
+  return `<div class="appVersion"><small>V18 · Hybrid search</small>${reloadButton()}</div>`;
+}
 function settings() {
   modal(
     'Settings',
@@ -203,7 +219,7 @@ function settings() {
  <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
  <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
  <div class="stack"><b>Time between bot plays</b>${seg('speed', { 500: '0.5s', 1000: '1s', 1500: '1.5s', 2000: '2s', 3000: '3s' }, pref.speed)}</div>
- ${btn('help', ic('info') + ' How to play', 'secondary')}${btn('close', 'Done', 'primary')}</div>`,
+ ${view === 'table' && attempt?.practice ? '' : appVersion()}${btn('help', ic('info') + ' How to play', 'secondary')}${btn('close', 'Done', 'primary')}</div>`,
     'settings',
   );
 }
@@ -242,11 +258,11 @@ function help() {
         ],
         [
           'Tribute',
-          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Pick a non-wild return of 10 or lower when prompted. The card beside a name shows the tribute received at the start of the hand. Tap it to see the exchange. With Coach on, select a legal return to preview its EV or tap Compare return EV to see all choices.',
+          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Pick a non-wild return of 10 or lower when prompted. The card by each name shows what that player received. A curved arrow marks a card given back. Tap a card to see the exchange. Select a legal return to preview its EV or tap Compare return EV to compare all choices.',
         ],
         [
           'Reading the coach',
-          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. Guandan Lab v6 ranks your moves separately. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
+          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. V18 ranks your moves and hybrid search checks close decisions. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
         ],
       ]
         .map(
@@ -278,7 +294,7 @@ function lobby() {
       : pick + toggle('coach', 'Coach', 'bulb');
   return `<main class="lobby"><div class="brand"><img src="aces.svg" class="aces" alt=""><h1>Guandan</h1><div class="tag center">Trainer</div></div>
  <div class="panel">${seg('mode', modes, mode)}<div style="margin-top:5px">${opts}</div>${btn('deal', ic('play', true) + (save ? 'Resume ' + (mode === 'full' ? 'game' : 'hand') : mode === 'full' ? 'Start game' : mode === 'puzzle' ? 'Start puzzles' : 'Deal hand'), 'primary wide deal')}</div>
- ${puzzlesEnabled ? `<div class="center under">${btn('daily', ic('calendar') + 'Daily puzzle')}<i></i>${btn('challenge', ic('trophy') + 'Challenge')}</div>` : ''}</main>`;
+ ${appVersion()}${puzzlesEnabled ? `<div class="center under">${btn('daily', ic('calendar') + 'Daily puzzle')}<i></i>${btn('challenge', ic('trophy') + 'Challenge')}</div>` : ''}</main>`;
 }
 function home(to = tab) {
   clearTimeout(timer);
@@ -317,7 +333,9 @@ function desc(m, level = table?.s.level) {
 const redCard = (c) => c === 53 || (c < 52 && c % 2 === 1);
 // Keep upright lettering proportional on both stacked and miniature cards.
 const jokerWord =
-  '<svg class="jokerWord" aria-hidden="true" viewBox="0 0 18 72"><text x="9 9 9 9 9" y="13 27 41 55 69" text-anchor="middle" fill="currentColor">JOKER</text></svg>';
+  '<b class="jokerWord" aria-hidden="true">' +
+  Array.from('JOKER', (c) => '<em>' + c + '</em>').join('') +
+  '</b>';
 function face(c, lv, i) {
   const red = redCard(c),
     wild = c === lv * 4 + 1,
@@ -405,7 +423,7 @@ const current = () => table.view(me),
 const booking = () => (table.game ? 'full' : 'single');
 function saveGame() {
   if (series || attempt?.practice) return;
-  write(booking(), {
+  return write(booking(), {
     ...table.save(),
     round: table.s.round,
     level: table.s.level,
@@ -452,6 +470,8 @@ function run() {
   if (feedback) return showFeedback();
   board();
   if (attempt.showGift) return showTribute();
+  const state = table.s,
+    thinking = table.think();
   if (
     !mine() ||
     (pref.auto &&
@@ -461,10 +481,11 @@ function run() {
       !table.options()[0][0])
   ) {
     timer = setTimeout(
-      () => {
-        if (view !== 'table') return;
-        if (sheet.open) return;
-        const m = table.best();
+      async () => {
+        const scheduled = timer;
+        if (thinking) await thinking;
+        if (view !== 'table' || scheduled !== timer || table.s !== state || sheet.open) return;
+        const m = table.decision().m;
         table.act(m);
         if (m[0]) fx('tap');
         fresh();
@@ -496,11 +517,11 @@ function showTribute(reviewing = false) {
   );
 }
 function seatName(s, p) {
-  const gift = s.tribute.find(([, to, , returned]) => to === p && !returned);
+  const gift = s.tribute.find(([, to]) => to === p);
   if (!gift) return who(p);
-  const [from, , c] = gift;
-  const label = `${who(p)} received ${cardName(c)} from ${who(from)} as tribute`;
-  const mark = `<span class="tributeMark${redCard(c) ? ' red' : ''}${c >= 52 ? ' word' : ''}">${c >= 52 ? 'JOKER' : cardName(c)}</span>`;
+  const [from, , c, returned] = gift;
+  const label = `${who(p)} received ${cardName(c)} from ${who(from)} ${returned ? 'as a return' : 'as tribute'}`;
+  const mark = `<span class="tributeMark${returned ? ' returned' : ''}${redCard(c) ? ' red' : ''}${c >= 52 ? ' word' : ''}">${c >= 52 ? 'JOKER' : cardName(c)}</span>`;
   return btn(
     'tribute',
     who(p) + mark,
@@ -509,7 +530,7 @@ function seatName(s, p) {
   );
 }
 function mySeat(s) {
-  return `<strong>${seatName(s, me)} <small>· ${s.hand.length}</small></strong>`;
+  return `<strong>${seatName(s, me)}${s.hand.length <= 10 ? ` <small>· ${s.hand.length}</small>` : ''}</strong>`;
 }
 function seat(s, offset, actor = s.cur) {
   const p = (me + offset) % 4,
@@ -729,7 +750,7 @@ function returnPanel() {
     `<div class="stack">
     <p class="small">Estimated team results after returning a card to ${who(state.pending)}. ${pending > 1 ? 'Your partner’s return is simulated. ' : ''}Tap a row to select a card.</p>
     <div class="returnGrid" id="returnList" aria-live="polite"><p class="muted">Comparing returns…</p></div>
-    <small>These are estimates from 32 possible deals. Small differences can be noise. Hint uses the usual low-card rule.</small></div>`,
+    <small>These are estimates from 32 possible deals. Small differences can be noise. Hint considers groups, straight flushes and what the other player receives.</small></div>`,
     'returnEV',
   );
   const list = $('returnList'),
@@ -765,7 +786,7 @@ function tableBar(s, own, canHint) {
   const v = own && pref.coach && canHint && s.phase === 1 && !series ? handValue(table) : null;
   const current = table.trace.at(-1);
   const line =
-    own && pref.coach && s.phase === 0
+    own && s.phase === 0
       ? btn('returnEV', '', 'estimate', 'id="returnEV" aria-live="polite"')
       : v
         ? btn('ev', estimateText(v), 'estimate')
@@ -1010,7 +1031,7 @@ function reviewLastMove() {
   clearTimeout(timer);
   // Recreate the information available at the decision, even after opponents have replied.
   const copy = new Table({ ...table.save(), log: table.log.slice(0, note.at) });
-  const report = analyze(copy, note.m);
+  const report = analyze(copy, note.m, true, note);
   feedback = { ...report, note, selected: report.move, pausedAt: Date.now() };
   showFeedback();
   window.scrollTo(0, 0);
@@ -1025,7 +1046,7 @@ function gradeKey() {
   ];
   modal(
     'Coach ratings',
-    `<div class="stack"><p class="small">The coach ranks legal moves from your position. Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.</p>
+    `<div class="stack"><p class="small">V18 ranks legal moves. Hybrid search checks close choices using possible deals. The search pick gets full credit, and other moves are graded by how far they trail the highest network score. Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.</p>
     ${[0, 0.05, 0.1, 0.27, 0.58].map((gap, i) => `<div class="row">${scoreLabel(gap)}<small>${meaning[i]}</small></div>`).join('')}
     <p class="small">The hand forecast estimates outcomes separately. The grade is based on the coach’s ranking, so it can differ from the EV change.</p>${btn('close', 'Got it', 'primary')}</div>`,
   );
@@ -1051,17 +1072,24 @@ function remember(rec) {
   write(account?.uid ? 'records-' + account.uid : 'records', records);
   sendPending();
 }
-function analyze(g, m, coaching = true) {
+function analyze(g, m, coaching = true, savedNote = null) {
+  // A saved review keeps the recommendation and grade made at the table.
   const s = g.view(g.s.cur),
-    ranked = g.score(m),
-    best = ranked[0],
+    ranked = g.score(m, !!savedNote && !savedNote.policy),
+    top = ranked[0],
+    pick = savedNote ? savedNote.b : g.decision().m,
+    best = ranked.find((r) => same(pick, r.m)) || top,
     move = ranked.find((r) => same(m, r.m));
+  if (best !== top) ranked.unshift(ranked.splice(ranked.indexOf(best), 1)[0]);
+  // Search compares a short list. Give its pick full credit without inventing
+  // scores for unsearched moves or calling a policy tie a mistake.
+  const gap = savedNote?.gap ?? (move === best ? 0 : Math.max(0, top.q - move.q));
   return {
     s,
     ranked,
     best,
     move,
-    gap: best.q - move.q,
+    gap,
     value: coaching ? handValue(g) : null,
     trace: coaching ? g.trace.slice() : [],
   };
@@ -1193,6 +1221,8 @@ function choose(m) {
     at: table.log.length,
     m,
     b: report.best.m,
+    policy: 18,
+    search: table.decision().stage,
     gap: Math.round(report.gap * 10000) / 10000,
     ms: Math.max(0, Date.now() - turnStart),
     hint: hinted,
@@ -1238,7 +1268,8 @@ function showFeedback() {
   document.body.className = 'inside';
   const compare =
     move === best ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) || ranked[1] : best;
-  const alt = ranked.filter((x) => x !== best && x !== move && x !== compare).slice(0, 3);
+  const alt = ranked.filter((x) => x !== best && x !== move && x !== compare);
+  const limit = f.limit || 12;
   const single = move === best;
   const block = (x, h) =>
     btn(
@@ -1274,7 +1305,16 @@ function showFeedback() {
  ${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
  ${compareValues(f, compare)}
  <div class="line after">${remainder(s, r)}</div>
- ${alt.length ? `<details id="alternates" ${f.expand ? 'open' : ''}><summary>More choices</summary>${alt.map((x, i) => block(x, 'Option ' + (i + 1))).join('')}</details>` : ''}
+ ${
+   alt.length
+     ? `<details id="alternates" ${f.expand ? 'open' : ''}><summary>More choices · ${alt.length}</summary><div class="choiceList">${alt
+         .slice(0, limit)
+         .map((x, i) => block(x, 'Option ' + (i + 1)))
+         .join(
+           '',
+         )}${alt.length > limit ? btn('moreChoices', 'Show ' + Math.min(20, alt.length - limit) + ' more · ' + limit + ' of ' + alt.length, 'secondary wide') : ''}</div></details>`
+     : ''
+ }
  </div>${slot}</main>`;
 }
 function nextDecision() {
@@ -1367,7 +1407,7 @@ function openReview(i) {
     ? puzzleTable(review.key)
     : new Table({ ...review.data, log: review.data.log.slice(0, n.at) });
   me = table.s.cur;
-  const f = analyze(table, n.m);
+  const f = analyze(table, n.m, true, n);
   feedback = { ...f, note: n, selected: f.move, rec: review, key: review.key };
   showFeedback();
   window.scrollTo(0, 0);
@@ -1840,6 +1880,9 @@ async function dispatch(action) {
     case 'close':
       dismiss();
       break;
+    case 'reload':
+      await reloadApp();
+      break;
     case 'settings':
       settings();
       break;
@@ -1917,7 +1960,7 @@ async function dispatch(action) {
       else board();
       break;
     case 'returnEV':
-      if (view === 'table' && mine() && table.s.phase === 0 && pref.coach) returnPanel();
+      if (view === 'table' && mine() && table.s.phase === 0) returnPanel();
       break;
     case 'ev':
       if (view === 'table' && mine() && table.s.phase === 1 && !series)
@@ -1945,7 +1988,7 @@ async function dispatch(action) {
       if (mine()) {
         hinted = true;
         attempt.hints++;
-        selectMove(table.best());
+        selectMove(table.decision().m);
         saveGame();
       }
       break;
@@ -1958,7 +2001,7 @@ async function dispatch(action) {
       updateHand();
       break;
     case 'options':
-      if (mine() && table.s.phase === 0 && pref.coach) returnPanel();
+      if (mine() && table.s.phase === 0) returnPanel();
       else if (mine()) movesPanel(table.options());
       break;
     case 'pick': {
@@ -1991,10 +2034,23 @@ async function dispatch(action) {
     case 'gradeKey':
       gradeKey();
       break;
+    case 'moreChoices': {
+      const scroll = document.querySelector('.choiceList').scrollTop;
+      feedback.expand = true;
+      feedback.limit = (feedback.limit || 12) + 20;
+      showFeedback();
+      document.querySelector('.choiceList').scrollTop = scroll;
+      break;
+    }
     case 'line':
+      feedback.scroll = document.querySelector('.choiceList')?.scrollTop || 0;
       feedback.expand = $('alternates')?.open;
       feedback.selected = feedback.ranked[v];
       showFeedback();
+      if (feedback.expand) {
+        document.querySelector('.choiceList').scrollTop = feedback.scroll;
+        document.querySelector('.forecast').scrollIntoView({ block: 'center' });
+      }
       break;
     case 'continue':
       nextDecision();
@@ -2269,8 +2325,115 @@ window.addEventListener('hashchange', () => {
   if (view === 'home') join(location.hash);
 });
 if (hosted) setupCloud();
-if ('serviceWorker' in navigator && location.protocol !== 'file:')
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+// Each build stamps both the shell and its worker. A newly installed worker
+// must never interrupt play, a review or an account dialog.
+const sw = location.protocol === 'file:' ? null : navigator.serviceWorker;
+const buildID = document.documentElement.dataset.build;
+let registration;
+function refreshButtons() {
+  for (const b of document.querySelectorAll('.reloadApp')) b.outerHTML = reloadButton();
+}
+function inspectVersion() {
+  const current = sw?.controller;
+  if (!current || !buildID) return;
+  const ch = new MessageChannel();
+  const timeout = setTimeout(() => ch.port1.close(), 5000);
+  ch.port1.onmessage = ({ data }) => {
+    clearTimeout(timeout);
+    ch.port1.close();
+    if (current !== sw.controller || typeof data !== 'string') return;
+    updateReady = data !== buildID;
+    if (!updateReady) return;
+    if (untouched && view === 'home' && tab === 'play' && !sheet.open && !checkingUpdate) {
+      // Guard against a stale CDN response during a deployment.
+      try {
+        if (sessionStorage.getItem('guan-last-refresh') !== data) {
+          sessionStorage.setItem('guan-last-refresh', data);
+          location.reload();
+          return;
+        }
+      } catch {}
+    }
+    refreshButtons();
+    if (view === 'table' && !sheet.open) toast('Update ready · Reload in Settings');
+  };
+  current.postMessage('guandan-version', [ch.port2]);
+}
+function waitForActivation(worker) {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      if (!['activated', 'redundant'].includes(worker.state)) return;
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', done);
+      if (worker.state === 'activated') resolve();
+      else reject(Error('Update interrupted'));
+    };
+    const timer = setTimeout(() => {
+      worker.removeEventListener('statechange', done);
+      reject(Error('Update timed out'));
+    }, 45000);
+    worker.addEventListener('statechange', done);
+    done();
+  });
+}
+async function reloadApp() {
+  if (checkingUpdate) return;
+  checkingUpdate = true;
+  refreshButtons();
+  try {
+    if (sw && navigator.onLine && !updateReady) {
+      const reg = await registration;
+      if (!reg) throw Error('Offline');
+      const active = reg.installing || reg.waiting;
+      if (!active) await reg.update();
+      const next = active || reg.installing || reg.waiting || reg.active;
+      if (next) await waitForActivation(next);
+    }
+    if (view === 'table' && !series && !attempt?.practice) {
+      if (!saveGame()) throw Error('Save failed');
+      sessionStorage.setItem('guan-resume', booking());
+    }
+    location.reload();
+  } catch {
+    checkingUpdate = false;
+    refreshButtons();
+    const error = 'Reload failed. Your game is still open. Try again when connected.';
+    if (sheet.open) {
+      if (!sheet.querySelector('.reloadError'))
+        sheet
+          .querySelector('.appVersion')
+          ?.insertAdjacentHTML('afterend', '<small class="reloadError">' + error + '</small>');
+    } else toast(error);
+  }
+}
+for (const type of ['pointerdown', 'keydown'])
+  window.addEventListener(type, () => (untouched = false), { once: true });
+try {
+  const resume = sessionStorage.getItem('guan-resume');
+  sessionStorage.removeItem('guan-resume');
+  if (['single', 'full'].includes(resume) && read(resume, null)) {
+    untouched = false;
+    mode = resume;
+    beginHand(resume === 'full', read(resume, null));
+  }
+} catch {}
+if (sw) {
+  registration = sw.register('./sw.js', { updateViaCache: 'none' }).catch(() => null);
+  sw.addEventListener('controllerchange', inspectVersion);
+  inspectVersion();
+  const check = async () => {
+    inspectVersion();
+    const reg = await registration;
+    if (reg && navigator.onLine && !reg.installing) reg.update().catch(() => {});
+  };
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) check();
+  });
+  window.addEventListener('online', check);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) check();
+  });
+}
 
 function replayAt(pos) {
   const log = review.data.log,

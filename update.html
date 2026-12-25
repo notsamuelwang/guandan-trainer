@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#073633" />
+    <title>Update Guandan Trainer</title>
+    <style>
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 90vh;
+        background: #062d2b;
+        color: #fcfae9;
+        text-align: center;
+        font:
+          17px/1.5 system-ui,
+          sans-serif;
+        padding: 16px;
+      }
+      h1 {
+        color: #ffdc91;
+        font:
+          bold 36px Georgia,
+          serif;
+      }
+      a {
+        color: #ffdc91;
+        padding: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Guandan Trainer</h1>
+      <p role="status">Checking for updates…</p>
+      <a href="./">Open game</a>
+    </main>
+    <script>
+      (async () => {
+        const status = document.querySelector('p');
+        if (!navigator.serviceWorker) return location.replace('./');
+        try {
+          const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+          if (!reg.installing && !reg.waiting) await reg.update();
+          const worker = reg.installing || reg.waiting || reg.active;
+          status.textContent = 'Loading the latest version…';
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(reject, 45000);
+            function check() {
+              if (worker.state === 'activated') {
+                clearTimeout(timer);
+                resolve();
+              }
+              if (worker.state === 'redundant') {
+                clearTimeout(timer);
+                reject();
+              }
+            }
+            worker.addEventListener('statechange', check);
+            check();
+          });
+          location.replace('./');
+        } catch {
+          status.textContent = 'Couldn’t finish updating. Reconnect and try again.';
+        }
+      })();
+    </script>
+  </body>
+</html>

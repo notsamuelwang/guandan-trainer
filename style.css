@@ -1008,15 +1008,24 @@ details p {
 .card.joker:not(.red) {
   color: #121619;
 }
-.jokerWord {
-  display: block;
+.card .jokerWord {
+  display: grid;
+  width: 100%;
+  height: 96%;
   flex: none;
-  width: 94%;
-  height: 94%;
-  font:
-    800 16px Georgia,
-    serif;
+  container-type: size;
+  grid-template-rows: repeat(5, minmax(0, 1fr));
+  text-align: center;
+  align-items: center;
   pointer-events: none;
+}
+.jokerWord em {
+  font:
+    900 min(21cqh, 82cqw) / 1 Georgia,
+    serif;
+  color: inherit;
+  text-shadow: none;
+  letter-spacing: 0;
 }
 .mini {
   display: inline-flex;
@@ -2815,5 +2824,53 @@ dialog .switch button {
   }
   .felt .lv b {
     font-size: 21px;
+  }
+}
+
+.appVersion {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  color: var(--gold);
+}
+.appVersion .reloadApp {
+  min-height: 40px;
+  gap: 6px;
+  font-size: 14px;
+}
+.lobby .appVersion {
+  margin-top: -8px;
+}
+.tributeMark.returned {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e4f3ed;
+}
+.tributeMark.returned::before {
+  content: '↩';
+  color: #245d55;
+  font:
+    700 10px/1 system-ui,
+    sans-serif;
+  margin-right: 1px;
+}
+.choiceList {
+  max-height: min(46dvh, 435px);
+  overflow-y: auto;
+  padding: 2px 3px 6px;
+  scrollbar-color: #9cbfb5aa transparent;
+}
+.choiceList .compare {
+  width: 100%;
+}
+@media (max-height: 610px) {
+  .lobby .appVersion {
+    margin-top: -12px;
+  }
+  .lobby .aces {
+    width: min(95%, 33vh);
   }
 }

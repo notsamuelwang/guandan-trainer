@@ -1,9 +1,13 @@
 // Each table has its own rules instance. Only the public trace and one seat's
 // cards cross the boundary into the separately instantiated evaluator.
-const GD = (() => {
+function createGD(packs) {
   const decode = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
   const rules = new WebAssembly.Module(decode(packs[0]));
-  const net = new WebAssembly.Instance(new WebAssembly.Module(decode(packs[1])), {}).exports;
+  const fast = decode(packs[7]);
+  const net = new WebAssembly.Instance(
+    new WebAssembly.Module(WebAssembly.validate(fast) ? fast : decode(packs[1])),
+    {},
+  ).exports;
   net._initialize?.();
   new Uint8Array(net.memory.buffer, net.weights(), 379636).set(decode(packs[2]));
   const reader = new TextDecoder();
@@ -39,7 +43,83 @@ const GD = (() => {
       .forEach(({ p, m }, i) => x.set([rel(p, s.cur), ...translate(m, s.level)], 117 + i * 3));
     return x;
   }
-  function evaluate(s, trace, moves) {
+  // Lab tribute policy. Count rank groupings and possible natural flushes
+  // after each return, including the expected benefit to the receiving seat.
+  const marginal = [
+    [0, -49, -3, -7, 53, 13, 5, 5, 5],
+    [0, -36, -5, -5, 47, 14, 1, 1, 1],
+    [0, -15, 11, 10, 19, 10, 0, 0, 0],
+  ];
+  function combinations(n, k) {
+    let v = 1;
+    for (let j = 1; j <= k; j++) v *= (n - j + 1) / j;
+    return v;
+  }
+  const gifts = marginal.map((values, group) =>
+    values.map((_, n) => {
+      const u = Math.max(0, (group === 2 ? 6 : 8) - n);
+      let v = 0;
+      for (let k = 0; k <= u; k++)
+        v += combinations(u, k) * combinations(80 - u, 26 - k) * values[Math.min(8, k + 1)];
+      return v / combinations(80, 26);
+    }),
+  );
+  const runs = [5, 3, 2].map((len) =>
+    Array.from({ length: 15 - len }, (_, j) =>
+      Array.from({ length: len }, (_, i) => (j + i + 12) % 13),
+    ),
+  );
+  function shape(count) {
+    const n = [0, 0, 0, 0, 0, 0];
+    runs.forEach((seqs, i) => {
+      for (const run of seqs) {
+        const cards = run.map((r) => count[r]),
+          k = i + 1;
+        if (Math.min(...cards) < k || Math.max(...cards) > 3) continue;
+        const exact = cards.filter((a) => a === k).length;
+        n[k === 1 ? (exact < 3 ? 0 : exact === 3 ? 1 : 2) : k === 2 ? (exact < 2 ? 3 : 4) : 5]++;
+      }
+    });
+    return n.reduce((v, a, i) => v + Math.min(2, a) * [3, 12, 31, -4, 9, 7][i], 0);
+  }
+  function returnScores(s, moves) {
+    if (moves.length === 1) return [{ m: moves[0], q: 0, f: [] }];
+    const counts = new Uint8Array(13),
+      cards = new Uint8Array(52),
+      scores = [];
+    const sign = s.cur % 2 === s.pending % 2 ? 1 : -1;
+    for (const c of s.hand)
+      if (c < 52 && c !== s.level * 4 + 1) {
+        counts[rk(c)]++;
+        cards[c]++;
+      }
+    return moves.map((m) => {
+      const c = m[2][0],
+        r = rk(c),
+        group = r === s.level ? 2 : +(r >= 5);
+      if (r >= 13) return { m, q: -Infinity, f: [] };
+      if (scores[r] == null) {
+        const n = counts[r]--;
+        scores[r] = shape(counts) - marginal[group][n] + sign * gifts[group][n] - r;
+        counts[r]++;
+      }
+      const breaks =
+        cards[c] === 1 &&
+        runs[0].some((run) => run.includes(r) && run.every((j) => cards[j * 4 + (c % 4)]));
+      return { m, q: scores[r] - (breaks ? 15 : 0), f: [] };
+    });
+  }
+
+  let currentLegacy = false;
+  const weights = [null, null];
+  function evaluate(s, trace, moves, legacy = false, withBase = false) {
+    if (legacy !== currentLegacy) {
+      const idx = +legacy;
+      weights[idx] ??= decode(packs[legacy ? 6 : 2]);
+      new Uint8Array(net.memory.buffer, net.weights(), 379636).set(weights[idx]);
+      currentLegacy = legacy;
+    }
+    if (!s.phase && !legacy) return returnScores(s, moves);
     if (!s.phase) {
       // A separate return policy prefers natural low singletons.
       return moves.map((m) => {
@@ -66,6 +146,9 @@ const GD = (() => {
         rows.push({
           m,
           q: out[i * 33],
+          base: withBase
+            ? new Float32Array(net.memory.buffer, net.features() + i * 1024, 256).slice()
+            : undefined,
           f,
           turns: Math.round(f[0] * 5),
           singles: Math.round(f[7] / 0.33),
@@ -74,6 +157,206 @@ const GD = (() => {
     }
     return rows;
   }
+  // The solver is independent of the real table. The only inputs are one
+  // view, the public trace and the legal actions generated for that view.
+  let solver;
+  function initSearch() {
+    if (solver) return;
+    new Uint8Array(net.memory.buffer, net.search_weights(), 189303 * 4).set(decode(packs[5]));
+    const bytes = (ptr, len) => new Uint8Array(solver.memory.buffer, ptr, len);
+    solver = new WebAssembly.Instance(new WebAssembly.Module(decode(packs[4])), {
+      policy: {
+        rollout(obs, actions, n) {
+          const buf = new Uint8Array(net.memory.buffer, net.buffer(), 132 + 256 * 56);
+          buf.set(bytes(obs, 129));
+          let best = -Infinity,
+            picked = 0;
+          for (let i = 0; i < n; i += 256) {
+            const count = Math.min(n - i, 256);
+            buf.set(bytes(actions + 56 * i, count * 56), 132);
+            const row = new Float32Array(net.memory.buffer, net.rollout(count), count);
+            for (let j = 0; j < count; j++)
+              if (row[j] > best) {
+                best = row[j];
+                picked = i + j;
+              }
+          }
+          return picked;
+        },
+        leaf(obs, cards, actor) {
+          const hands = Array.from({ length: 4 }, (_, p) => bytes(cards + p * 54, 54));
+          const prob = forecast(bytes(obs, 129), hands, actor);
+          return prob.reduce((v, p, i) => v + p * [-3, -2, -1, 1, 2, 3][i], 0);
+        },
+      },
+    }).exports;
+  }
+  function belief(s, trace) {
+    initSearch();
+    const hist = new Uint8Array(net.memory.buffer, net.history(), 96 * 140);
+    hist.fill(0);
+    trace
+      .slice(-96)
+      .reverse()
+      .forEach(({ p, m: [kind, key, cards] }, i) => {
+        const row = (95 - i) * 140;
+        for (const c of cards) {
+          const k = row + 2 * c;
+          hist[k + hist[k]] = 1;
+        }
+        hist[row + 108 + kind] = hist[row + 120 + key] = hist[row + 136 + rel(p, s.cur)] = 1;
+      });
+    new Uint8Array(net.memory.buffer, net.buffer(), 129).set(observation(s, trace));
+    return new Float32Array(net.memory.buffer, net.belief(), 324).slice();
+  }
+  function prepare(s, trace, rows) {
+    const z = belief(s, trace);
+    const list = (a) => [a.length, ...a],
+      pack = ([t, k, c]) => [t, k, ...list(c)];
+    const data = [
+      s.cur,
+      s.level,
+      s.owner,
+      s.passes,
+      ...s.counts,
+      ...list(s.hand),
+      ...list(s.out),
+      ...(s.last ? [1, ...pack(s.last)] : [0]),
+      +s.anti,
+      ...list(s.result?.order || []),
+      s.tribute.length,
+      ...s.tribute.flat(),
+      trace.length & 255,
+      trace.length >> 8,
+    ];
+    for (const { p, m } of trace) data.push(p, ...pack(m));
+    new Uint8Array(solver.memory.buffer, solver.input(), 8192).set(data);
+    if (solver.initialize() !== rows.length) throw Error('Search move order mismatch');
+    new Float32Array(solver.memory.buffer, solver.belief(), 324).set(z);
+    new Float32Array(solver.memory.buffer, solver.scores(), rows.length).set(rows.map((r) => r.q));
+  }
+  function search(s, trace, moves, seed) {
+    const rows = evaluate(s, trace, moves, false, true);
+    const rank = rows.map((r, i) => i).sort((i, j) => rows[j].q - rows[i].q);
+    const before = rank[0],
+      result = { before, after: before, stage: 'policy', worlds: 0 };
+    if (!s.phase || moves.length < 2) return result;
+    const total = s.counts.reduce((a, b) => a + b, 0),
+      early = total > 56,
+      late = total <= 22;
+    const threshold = early ? 0.08 : late ? 1.3 : 0.145;
+    const gap = (i) => rows[before].q - rows[i].q;
+    if (gap(rank[1]) > threshold) return result;
+    if (seed == null) {
+      seed = 2166136261;
+      for (const b of observation(s, trace)) seed = Math.imul(seed ^ b, 16777619);
+    }
+    if (late) {
+      prepare(s, trace, rows);
+      return { ...result, stage: 'late', worlds: 40, after: solver.solve_late(before, seed) };
+    }
+    // Skip suit permutations with identical base features, exactly as in the lab.
+    let alts = [];
+    for (const i of rank.slice(1)) {
+      if (gap(i) > 0.4 || alts.length === (early ? 1 : 3)) break;
+      if ([before, ...alts].some((j) => rows[j].base.every((x, k) => x === rows[i].base[k])))
+        continue;
+      alts.push(i);
+    }
+    if (!alts.length || gap(alts[0]) > threshold) return result;
+    prepare(s, trace, rows);
+    const n = early ? 16 : 36,
+      depth = early ? 10 : 432;
+    const delta = new Map(alts.map((i) => [i, []]));
+    const mean = (i) => delta.get(i).reduce((a, b) => a + b, 0) / delta.get(i).length;
+    const scout = (i) => mean(i) - 0.65 * gap(i);
+    for (let j = 0; j < n; j++) {
+      if (j === 12 && alts.length > 1) alts = [alts.reduce((a, b) => (scout(b) > scout(a) ? b : a))];
+      solver.draw(seed, j);
+      const base = solver.roll(before, depth);
+      for (const i of alts) delta.get(i).push(solver.roll(i, depth) - base);
+    }
+    const other = alts[0],
+      value = mean(other);
+    const error = Math.sqrt(
+      delta.get(other).reduce((t, v) => t + (v - value) ** 2, 0) / (n * (n - 1)),
+    );
+    return {
+      stage: early ? 'early' : 'middle',
+      worlds: n,
+      before,
+      other,
+      value,
+      error,
+      after: value > (early ? 0.6 : 0.45) * error + 0.55 * gap(other) ? other : before,
+    };
+  }
+
+  // Start work during the bot delay or while a person considers their move.
+  // A stale result stays with its old position. Inline/offline builds can run synchronously.
+  const decisions = new WeakMap(),
+    jobs = new Map();
+  let worker,
+    sequence = 0;
+  function startWorker() {
+    if (worker !== undefined) return worker;
+    worker = null;
+    if (typeof Worker === 'undefined') return;
+    const url = URL.createObjectURL(
+      new Blob(
+        [
+          'const GD=(',
+          createGD.toString(),
+          ')(',
+          JSON.stringify(packs),
+          ');',
+          'onmessage=({data:{id,args}})=>postMessage({id,result:GD.search(...args)});',
+        ],
+        { type: 'text/javascript' },
+      ),
+    );
+    try {
+      worker = new Worker(url);
+      worker.onmessage = ({ data: { id, result } }) => {
+        jobs.get(id)?.(result);
+        jobs.delete(id);
+      };
+      worker.onerror = () => {
+        worker?.terminate();
+        worker = null;
+        for (const resolve of jobs.values()) resolve(null);
+        jobs.clear();
+      };
+    } catch {
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    return worker;
+  }
+  function decision(g, background = false) {
+    const state = g.s;
+    let entry = decisions.get(state);
+    if (!entry) {
+      const args = [g.view(state.cur), g.trace.slice(), g.options()];
+      entry = { args };
+      decisions.set(state, entry);
+      if (args[2].length === 1) entry.result = { stage: 'forced', before: 0, after: 0, worlds: 0 };
+    }
+    if (background && !entry.result && !entry.pending && state.phase === 1 && startWorker()) {
+      const id = ++sequence;
+      entry.pending = new Promise((resolve) => {
+        jobs.set(id, (r) => {
+          if (r) entry.result = r;
+          resolve(r);
+        });
+        worker.postMessage({ id, args: entry.args });
+      });
+    }
+    if (background) return entry.pending;
+    if (!entry.result) entry.result = search(...entry.args);
+    return { ...entry.result, m: entry.args[2][entry.result.after] };
+  }
+
   class Table {
     constructor({ seed, lv = 0, game = false, log = [] }) {
       this.w = new WebAssembly.Instance(rules).exports;
@@ -121,14 +404,20 @@ const GD = (() => {
       this.log.push(null);
       this.s = this.view(0);
     }
-    score(extra) {
+    score(extra, legacy = false) {
       const moves = this.options();
       if (extra && !moves.some((m) => same(m, extra))) moves.push(extra);
-      return evaluate(this.view(this.s.cur), this.trace, moves).sort((a, b) => b.q - a.q);
+      return evaluate(this.view(this.s.cur), this.trace, moves, legacy).sort((a, b) => b.q - a.q);
     }
-    best() {
+    think() {
+      return decision(this, true);
+    }
+    decision() {
+      return decision(this);
+    }
+    best(legacy = false) {
       const ms = this.options();
-      return ms.length === 1 ? ms[0] : this.score()[0].m;
+      return ms.length === 1 ? ms[0] : this.score(null, legacy)[0].m;
     }
     save() {
       return { seed: this.seed, lv: this.lv, game: this.game, log: this.log.slice() };
@@ -215,20 +504,22 @@ const GD = (() => {
     });
     return hand;
   }
-  function projectedReturn(counts, level) {
+  function projectedReturn(counts, level, cur, pending) {
     const hand = expandHand(counts);
     const natural = hand.filter((c) => c !== 4 * level + 1);
     const options = [...new Set(natural.filter((c) => rk(c) <= 8))].map((c) => [11, rk(c), [c]]);
     if (!options.length) return natural.sort((a, b) => strength(a, level) - strength(b, level))[0];
-    const ranked = evaluate({ phase: 0, level, hand }, [], options).sort((a, b) => b.q - a.q);
+    const ranked = evaluate({ phase: 0, level, hand, cur, pending }, [], options).sort(
+      (a, b) => b.q - a.q,
+    );
     return ranked[0].m[2][0];
   }
   // Use only the returning player's public view. The first payer leads.
-  // Project any remaining partner return using the same low-card rule as the bots.
+  // Project any remaining partner return using the same return policy as the bots.
   function afterReturn(s, hands, card) {
     for (const [from, to, , returned] of s.tribute) {
       if (returned || s.tribute.some(([a, b, , r]) => r && a === to && b === from)) continue;
-      const c = to === s.cur ? card : projectedReturn(hands[to], s.level);
+      const c = to === s.cur ? card : projectedReturn(hands[to], s.level, to, from);
       hands[to][c]--;
       hands[from][c]++;
     }
@@ -296,7 +587,7 @@ const GD = (() => {
       } else if (late || move) {
         const g = simulationAt(s, trace, hands);
         if (move) g.act(move);
-        if (late) while (g.s.phase === 1) g.act(g.best());
+        if (late) while (g.s.phase === 1) g.act(g.best(true));
         if (g.s.phase !== 1) {
           const { win, gain } = g.s.result;
           prob[win === s.cur % 2 ? 2 + gain : 3 - gain] += 1 / n;
@@ -379,5 +670,19 @@ const GD = (() => {
     visit(start, cards.length);
     return (best || []).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   }
-  return { Table, rel, same, rk, observation, evaluate, estimate, sampleDeals, forecast, groupHand };
-})();
+  return {
+    Table,
+    search,
+    belief,
+    rel,
+    same,
+    rk,
+    observation,
+    evaluate,
+    estimate,
+    sampleDeals,
+    forecast,
+    groupHand,
+  };
+}
+const GD = createGD(packs);
