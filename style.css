@@ -2861,18 +2861,7 @@ dialog .switch button {
   margin-top: -8px;
 }
 .tributeMark.returned {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   background: #e4f3ed;
-}
-.tributeMark.returned::before {
-  content: '↩';
-  color: #245d55;
-  font:
-    700 10px/1 system-ui,
-    sans-serif;
-  margin-right: 1px;
 }
 .choiceList {
   max-height: min(46dvh, 435px);

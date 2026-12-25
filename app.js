@@ -279,7 +279,7 @@ function help() {
         ],
         [
           'Tribute',
-          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Pick a non-wild return of 10 or lower when prompted. The card by each name shows what that player received. A curved arrow marks a card given back. Tap a card to see the exchange. Select a legal return to preview its EV or tap Compare return EV to compare all choices.',
+          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Pick a non-wild return of 10 or lower when prompted. The card by each name shows what that player received. Tap a card to see the exchange. Select a legal return to preview its EV or tap Compare return EV to compare all choices.',
         ],
         [
           'Reading the coach',
