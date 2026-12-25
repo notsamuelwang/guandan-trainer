@@ -118,13 +118,17 @@ let pref = {
   sound: true,
   touch: true,
   speed: 1500,
+  passSpeed: 'same',
   auto: false,
   sort: 'desc',
   name: 'Guest',
   ...read('settings', {}),
 };
 // Upgrade the legacy speed choices and flat-card layouts.
-if (![500, 1000, 1500, 2000, 3000].includes(pref.speed)) pref.speed = pref.speed === 125 ? 500 : 1500;
+const playDelays = [500, 1000, 1500, 2000, 3000];
+const passDelays = ['same', 0, 100, 250, 500, 750, 1000, 1500, 2000, 3000];
+if (!playDelays.includes(pref.speed)) pref.speed = pref.speed === 125 ? 500 : 1500;
+if (!passDelays.includes(pref.passSpeed)) pref.passSpeed = 'same';
 let records = read('records', []),
   saved = read('bookmarks', []),
   tab = 'play',
@@ -213,13 +217,27 @@ function reloadButton() {
 function appVersion() {
   return `<div class="appVersion"><small>V18 · Hybrid search</small>${reloadButton()}</div>`;
 }
+function timingPicker(key, label, delays) {
+  const buttons = delays
+    .map((ms) =>
+      btn(
+        key + ':' + ms,
+        ms === 'same' ? 'Same' : ms / 1000 + 's',
+        '',
+        `aria-pressed="${pref[key] === ms}" ${ms === 'same' ? 'aria-label="Same as bot plays"' : ms === 0 ? 'aria-label="0 seconds, no added wait"' : ''}`,
+      ),
+    )
+    .join('');
+  return `<div class="stack timingPicker"><b>${label}</b><div role="group" aria-label="${label}" class="switch">${buttons}</div></div>`;
+}
 function settings() {
   modal(
     'Settings',
     `<div class="stack"><label class="small">Player name<input id="name" class="field" maxlength="20" value="${esc(pref.name)}"></label>
  <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
  <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
- <div class="stack"><b>Time between bot plays</b>${seg('speed', { 500: '0.5s', 1000: '1s', 1500: '1.5s', 2000: '2s', 3000: '3s' }, pref.speed)}</div>
+ ${timingPicker('speed', 'Time between bot plays', playDelays)}
+ ${timingPicker('passSpeed', 'Time before bot passes', passDelays)}
  ${view === 'table' && attempt?.practice ? '' : appVersion()}${btn('help', ic('info') + ' How to play', 'secondary')}${btn('close', 'Done', 'primary')}</div>`,
     'settings',
   );
@@ -481,19 +499,31 @@ function run() {
       table.options().length === 1 &&
       !table.options()[0][0])
   ) {
+    // Both delays start when the turn is displayed. The worker decides whether
+    // this is a pass. Only wait for the time still left on the chosen clock.
+    const started = performance.now();
+    const playDelay = mine() ? 350 : pref.speed;
+    const passDelay = mine() || pref.passSpeed === 'same' ? playDelay : pref.passSpeed;
+    const active = () => view === 'table' && table.s === state && !sheet.open;
     timer = setTimeout(
       async () => {
         const scheduled = timer;
         if (thinking) await thinking;
-        if (view !== 'table' || scheduled !== timer || table.s !== state || sheet.open) return;
+        if (scheduled !== timer || !active()) return;
         const m = table.decision().m;
-        table.act(m);
-        if (m[0]) fx('tap');
-        fresh();
-        saveGame();
-        run();
+        const commit = () => {
+          if (!active()) return;
+          table.act(m);
+          if (m[0]) fx('tap');
+          fresh();
+          saveGame();
+          run();
+        };
+        const remaining = (m[0] === 0 ? passDelay : playDelay) - (performance.now() - started);
+        if (remaining > 1) timer = setTimeout(commit, remaining);
+        else commit();
       },
-      mine() ? 350 : pref.speed,
+      Math.min(playDelay, passDelay),
     );
   }
 }
@@ -1037,9 +1067,10 @@ function reviewLastMove() {
 }
 function gradeKey() {
   const gap = view === 'feedback' ? feedback.note.gap : null;
-  const rules = gap != null && !feedback.note.policy
-    ? 'This hand used V6. The gap measures how far your play scored below its top choice.'
-    : 'V18 ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. Other plays are graded by the gap to the highest network score.';
+  const rules =
+    gap != null && !feedback.note.policy
+      ? 'This hand used V6. The gap measures how far your play scored below its top choice.'
+      : 'V18 ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. Other plays are graded by the gap to the highest network score.';
   const intro =
     gap == null
       ? 'Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.'
@@ -1296,7 +1327,9 @@ function debugReport(f) {
     build: document.documentElement.dataset.build,
     engine: engineIDs,
     policy: note.policy === 18 ? 18 : 6,
-    search: ['policy', 'early', 'middle', 'late', 'forced'].includes(note.search) ? note.search : 'none',
+    search: ['policy', 'early', 'middle', 'late', 'forced'].includes(note.search)
+      ? note.search
+      : 'none',
     mode: f.key ? 'puzzle' : f.game ? 'full' : 'single',
     level: ranks[s.level],
     seats: s.counts.map((_, p) => who(p, s.cur)),
@@ -2001,10 +2034,18 @@ async function dispatch(action) {
       else home();
       break;
     case 'speed':
-      pref.speed = +v;
+    case 'passSpeed': {
+      const value = v === 'same' ? 'same' : Number(v);
+      const delays = a === 'speed' ? playDelays : passDelays;
+      if (!delays.includes(value)) break;
+      pref[a] = value;
       savePref();
-      settings();
+      // Keep this part of the dialog in view on short screens.
+      for (const button of sheet.querySelectorAll(`[data-act^="${a}:"]`)) {
+        button.setAttribute('aria-pressed', button.dataset.act === action);
+      }
       break;
+    }
     case 'deal':
       if (mode === 'puzzle') drill(topic);
       else beginHand(mode === 'full', read(mode, null));

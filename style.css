@@ -2115,6 +2115,14 @@ button.returnRow:hover {
 #trickLog .mini.many .card + .card {
   margin-left: -12px;
 }
+.timingPicker {
+  gap: 7px;
+}
+.timingPicker .switch {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  font-variant-numeric: tabular-nums;
+}
 dialog .switch button {
   padding: 6px 2px;
 }
