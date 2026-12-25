@@ -707,7 +707,7 @@ function valueDetails(v) {
           ? '<p>Assumes the top network play before search.</p>'
           : '';
   const progress = table.game ? GD.expectedProgress(table.s, v.prob) : null;
-  return `${basis}<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
+  return `${basis}${v.late ? `<p>Based on ${v.n} simulated deals using the cards played and passes so far.</p>` : ''}<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
     <div><small>Team win</small><strong>${chance(v.win)}</strong></div>
     <div><small>1–2 finish</small><strong>${chance(v.sweep)}</strong></div></div>
     <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>
@@ -732,7 +732,7 @@ function compareValues(f, compare) {
   const anchor = value?.baseline && choices.find((c) => same(c.m, value.baseline));
   const progress = f.game ? GD.expectedProgress(s, prediction.prob) : null;
   return `<div class="forecast"><table aria-label="Expected results for your team">
-    <thead><tr><th>Hand forecast</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
+    <thead><tr><th>${reference.late ? reference.n + ' simulated deals' : 'Hand forecast'}</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
     <tbody>${value && !anchor ? line(value.basis === 'policy' ? 'Network · ' + esc(desc(value.baseline, s.level)) : value.basis === 'finish' ? 'If you go out' : 'Only move', value) : ''}
     ${choices.map((c) => line(esc(name(c)), c.outlook, c === selected)).join('')}</tbody>
     </table>
@@ -1577,7 +1577,7 @@ function debugReport(f) {
     position: s,
     trace: f.trace.map(({ t, p, m }) => [t, p, m]),
     grade: noteRating(note),
-    forecastVersion: 2,
+    forecastVersion: 3,
     comparison: note.check || null,
     recordedGap: note.gap,
     recordedPick: note.b,

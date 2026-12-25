@@ -364,8 +364,8 @@ function createGD(packs) {
   // V54 uses the same deal for both arms. Check a belief proposal before
   // either arm is played, including the referee's suit tie-break. The
   // constrained fallback handles cards immediately returned to their payer.
-  function transferDraws(s, trace, seed, n, late) {
-    const draw = sampleDeals(s, trace);
+  function transferDraws(s, trace, seed, n, late, salt = 0) {
+    const draw = sampleDeals(s, trace, salt);
     const sentBack = s.tribute.some(
       ([a, b, c, ret]) =>
         ret && s.tribute.some(([p, q, k, r]) => !r && a === q && b === p && c === k),
@@ -532,27 +532,30 @@ function createGD(packs) {
     if (s.level === 12 || !s.levels.some((x) => x >= 10)) return null;
     return prob.reduce((sum, p, i) => sum + p * rankChange(s, levels[i]), 0);
   }
+  const forecastCount = 32;
+  // Independent of the search samples. Late grades and displayed EVs use
+  // the same deals and the same continuation, including manual suit choices.
+  const reviewSalt = 0x4b7ac261;
+  function playToEnd(s, trace, hands, move) {
+    const g = simulationAt(s, trace, hands);
+    if (move) g.act(move);
+    while (g.s.phase === 1) g.act(g.best());
+    return (g.s.result.win === s.cur % 2 ? 1 : -1) * g.s.result.gain;
+  }
   // A network score difference alone cannot establish that somebody lost
   // levels. Play both choices to the end on the same independent public deals.
   function comparePlay(s, trace, recommended, played, full) {
-    const draw = sampleDeals(s, trace, 0x4b7ac261);
-    const legal = simulationAt(s, trace, draw()).options();
+    const n = forecastCount;
+    const draw = forecastDeals(s, trace, n, reviewSalt);
+    // Keep the previous early-game stream, including its legal menu draw.
+    const legal = useRollouts(s) ? [] : simulationAt(s, trace, draw()).options();
     const ids = [recommended, played].map((m) => legal.findIndex((a) => same(a, m)));
-    const n = 32;
     // The normal search uses the hand score. Include a second check of
     // actual rank progress near A, where several wins can advance equally.
     const capped = full && s.level !== 12 && s.levels.some((x) => x >= 10);
     const results = [];
     const fast = ids.every((i) => i >= 0);
     if (fast) prepare(s, trace, evaluate(s, trace, legal));
-    // A manually chosen suit can be missing from the representative legal
-    // menu. Use the actual cards on the rules table in that case.
-    function play(hands, action) {
-      const g = simulationAt(s, trace, hands);
-      g.act(action);
-      while (g.s.phase === 1) g.act(g.best());
-      return (g.s.result.win === s.cur % 2 ? 1 : -1) * g.s.result.gain;
-    }
     try {
       leadRollout = 43;
       for (let j = 0; j < n; j++) {
@@ -562,7 +565,11 @@ function createGD(packs) {
           for (let r = 0; r < 3; r++) dest.set(hands[(s.cur + 1 + r) % 4], r * 54);
           solver.draw_joint(0);
           results.push([solver.roll(ids[0], 432), solver.roll(ids[1], 432)]);
-        } else results.push([play(hands, recommended), play(hands, played)]);
+        } else
+          results.push([
+            playToEnd(s, trace, hands, recommended),
+            playToEnd(s, trace, hands, played),
+          ]);
       }
     } finally {
       leadRollout = false;
@@ -877,6 +884,45 @@ function createGD(packs) {
     g.log = [];
     return g;
   }
+  // Use only public information for the deals. Preserve the physical copies
+  // already fixed by the tribute and the exact remaining counts for every seat.
+  function useRollouts(s) {
+    return s.phase === 1 && s.counts.reduce((a, b) => a + b, 0) <= 33;
+  }
+  function forecastDeals(s, trace, n, salt = 0) {
+    if (!useRollouts(s)) return sampleDeals(s, trace, salt);
+    if (!Number.isInteger(n) || n < 1 || n > 40) throw Error('Invalid forecast draw count');
+    const total = s.counts.reduce((a, b) => a + b, 0);
+    const late = total <= 22;
+    const transfers = !!(s.tribute.length || s.anti);
+    if (late && s.out.length >= 2 && !transfers) return sampleDeals(s, trace, salt);
+    let seed = 2166136261 ^ salt;
+    for (const b of observation(s, trace)) seed = Math.imul(seed ^ b, 16777619);
+    if (transfers) {
+      const moves = simulationAt(s, trace, sampleDeals(s, trace)()).options();
+      prepare(s, trace, evaluate(s, trace, moves));
+      transferDraws(s, trace, seed, n, late, salt);
+    } else {
+      belief(s, trace);
+      jointDraws(seed, n, late);
+    }
+    // Taking a copy avoids later search/forecast calls overwriting the draws.
+    const all = new Uint8Array(solver.memory.buffer, solver.samples(), n * 162).slice();
+    const me = new Uint8Array(54);
+    for (const c of s.hand) me[c]++;
+    let j = 0;
+    return () => {
+      if (j >= n) throw Error('Forecast draws exhausted');
+      const h = [];
+      h[s.cur] = me.slice();
+      for (let r = 0; r < 3; r++) {
+        const lo = j * 162 + r * 54;
+        h[(s.cur + 1 + r) % 4] = all.slice(lo, lo + 54);
+      }
+      j++;
+      return h;
+    };
+  }
   const levels = [-3, -2, -1, 1, 2, 3];
   // Public information at the decision. Use the same adjustment for all
   // alternatives, including a return that has not yet been made.
@@ -952,9 +998,70 @@ function createGD(packs) {
       ally * progress,
     ];
   }
+  // Per-action differences in the cards left, available controls and
+  // groupings. Use the partition features, never a grade or a policy gap.
+  function actionInputs(s, m, f) {
+    const remain = s.hand.length - m[2].length,
+      [me, next, other, prev] = Array.from({ length: 4 }, (_, i) => s.counts[(s.cur + i) % 4]);
+    const total = me + next + other + prev;
+    const reply = !!s.last,
+      pass = !m[0],
+      ally = reply && s.cur % 2 === s.owner % 2;
+    const win = pass && s.passes === 2;
+    const power = m[0] >= 8;
+    const later = (108 - total) / 80;
+    const last = win ? (ally ? 1 : -1) : 0;
+    const natural = m[2].filter((c) => c !== 4 * s.level + 1);
+    return [
+      remain / 12,
+      +(remain === 1),
+      1 / remain,
+      +(m[0] > 0),
+      +power,
+      Number(pass && ally),
+      last,
+      +(next <= 3 && !ally && pass),
+      +(other <= 3 && ally && pass),
+      +(!reply && power),
+      m[2].length - natural.length,
+      +m[2].includes(53),
+      +m[2].includes(52),
+      +(!pass && (m[0] === 1 || m[0] === 2) && m[1] >= 12),
+      ...[0, 1, 3, 5, 7, 11, 13, 15, 16, 17, 19, 20, 21, 22, 25, 26, 27, 29, 31].map((i) => f[i]),
+      f[0] * later,
+      f[3] * later,
+      f[13] * later,
+      f[20] * later,
+      f[25] * later,
+      1 / (1 + f[0] * 5),
+      +(f[0] < 0.3),
+      +(f[0] < 0.3 && f[20] > 0),
+      +(!pass && next <= 3),
+      +(!pass && other <= 3),
+    ];
+  }
+
+  function actionTilt(s, trace, move, rows) {
+    const top = rows.reduce((a, b) => (b.q > a.q ? b : a));
+    if (same(top.m, move) || top.m[2].length === s.hand.length) return 0;
+    // Preserve the reference play for manually chosen suits outside the legal menu.
+    const row = rows.find((r) => same(r.m, move)) || evaluate(s, trace, [move])[0];
+    const weights = [
+      0.0218539, -0.00199272, 0.00084376, -0.00617996, -0.01054601, 0.06008429, 0.00585931,
+      -0.00394184, 0.03061293, -0.00559661, -0.03137999, -0.00083371, -0.00955712, 0.00618791,
+      0.00302812, 0.00986159, 0.02763036, 0.01617359, 0.01165426, 0.01066712, 0.0256001,
+      -0.01014852, -0.01203164, 0.00252735, 0.00579348, 0.00707169, -0.00256817, 0.01070071,
+      0.01107318, -0.00546271, 0.0033212, -0.00866991, 0.02443753, 0.0028079, 0.01794906,
+      -0.01425061, 0.00976239, 0.00510034, 0.00610221, 0.01123036, 0.01123036, -0.00164567,
+      -0.01203045,
+    ];
+    const a = actionInputs(s, move, row.f),
+      b = actionInputs(s, top.m, top.f);
+    return weights.reduce((z, w, i) => z + w * (a[i] - b[i]), 0);
+  }
   // Fitted on V43 self-play. Only the displayed outcome distribution is
   // adjusted. Search continues to use the original V7 leaf evaluator.
-  function calibrate(prob, s) {
+  function calibrate(prob, s, delta = 0) {
     const context = forecastContext(s);
     const base = [0.9357541, 0.0887678, 0.3588751, -0.1133074, -0.7989637, -0.4711259];
     const gain = [
@@ -968,7 +1075,7 @@ function createGD(packs) {
       -0.0100296, 0.0306511, -0.0154722, 0.0144572, 0.0155714,
     ];
     const features = [0, 1, 3, 13, 14, 15, 16, 17, 21, 22, 23, 24, 25];
-    const tilt = gain.reduce((v, w, j) => v + w * context[j], 0);
+    const tilt = gain.reduce((v, w, j) => v + w * context[j], delta);
     const width = spread.reduce((v, w, j) => v + w * context[features[j]], 0);
     const weights = prob.map((p, i) =>
       Math.exp(
@@ -984,23 +1091,21 @@ function createGD(packs) {
   function estimate(s, trace, move = null, raw = false) {
     const returning = s.phase === 0 && move?.[0] === 11;
     if (s.phase !== 1 && !returning) return null;
-    const draw = sampleDeals(s, trace),
+    // Choose the estimator before the action. Crossing the boundary while
+    // playing a move never changes the sample size for one branch alone.
+    const late = useRollouts(s),
+      n = forecastCount;
+    const draw = forecastDeals(s, trace, n, late ? reviewSalt : 0),
       x = observation(s, trace);
-    // Choose the method once for the position, including passes. A legal
-    // move can remove at most ten cards. Only positions with 24–33 remaining
-    // can straddle the rollout boundary. Use the public legal menu, never
-    // information from an opponent's hand, and preserve the paired RNG stream.
-    const total = s.counts.reduce((a, b) => a + b, 0);
-    const boundary = total >= 24 && total <= 33;
     const before = !move && !raw && s.phase === 1;
-    let late = total < 24,
-      basis;
-    if (boundary || before) {
+    let basis,
+      delta = 0;
+    if (
+      before ||
+      (move && s.phase && !raw && !late && !s.out.length && move[2].length < s.hand.length)
+    ) {
       const legal = simulationAt(s, trace, sampleDeals(s, trace)()).options();
-      if (boundary) late = legal.some((m) => total - m[2].length < 24);
       if (before) {
-        // The same forced action must give the same EV on either side.
-        // If we can go out first, quote that achievable result explicitly.
         const finish = !s.out.length && legal.find((m) => m[2].length === s.hand.length);
         if (finish) {
           move = finish;
@@ -1009,15 +1114,15 @@ function createGD(packs) {
           move = legal[0];
           basis = 'forced';
         } else {
-          // Anchor the board to a playable continuation, without a second search.
-          // Score only the legal menu, including for a hand with a custom suit choice.
           const rows = evaluate(s, trace, legal);
           move = rows.reduce((a, b) => (b.q > a.q ? b : a)).m;
           basis = 'policy';
         }
+      } else {
+        const rows = evaluate(s, trace, legal);
+        delta = actionTilt(s, trace, move, rows);
       }
     }
-    const n = late ? 24 : 32;
     const prob = [0, 0, 0, 0, 0, 0];
     let order = s.out;
     for (let i = 0; i < n; i++) {
@@ -1028,10 +1133,13 @@ function createGD(packs) {
         const start = afterReturn(s, hands, move[2][0]);
         actor = start.cur;
         obs = observation(start, []);
-      } else if (late || move) {
+      } else if (late) {
+        const score = playToEnd(s, trace, hands, move);
+        prob[levels.indexOf(score)] += 1 / n;
+        continue;
+      } else if (move) {
         const g = simulationAt(s, trace, hands);
-        if (move) g.act(move);
-        if (late) while (g.s.phase === 1) g.act(g.best(true));
+        g.act(move);
         if (g.s.phase !== 1) {
           const { win, gain } = g.s.result;
           prob[win === s.cur % 2 ? 2 + gain : 3 - gain] += 1 / n;
@@ -1058,7 +1166,7 @@ function createGD(packs) {
     }
     // Never adjust actual rollout results or a position with a known winning team.
     if (!raw && !late && !order.length && (!move || move[2].length !== s.hand.length))
-      calibrate(prob, s);
+      calibrate(prob, s, delta);
     const ev = prob.reduce((v, p, k) => v + p * levels[k], 0);
     return {
       ev,
@@ -1143,6 +1251,7 @@ function createGD(packs) {
     evaluate,
     estimate,
     sampleDeals,
+    forecastDeals,
     forecast,
     groupHand,
   };
