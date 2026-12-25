@@ -89,6 +89,7 @@ const topics = {
   partner: ['Partner play', 'Respond when your partner leads the trick.', 'profile'],
   wild: ['Wildcards', 'Find a use for the heart level card.', 'star'],
 };
+topics.tribute = ['Tribute return', 'Choose a card to give back.', 'flip'];
 topics.shape = ['Hand planning', 'Break a hand into groups.', 'layers'];
 const keys = Object.keys(library),
   allIDs = keys.flatMap((k) => library[k].map((_, i) => k + '-' + i));
@@ -218,7 +219,7 @@ function reloadButton() {
   );
 }
 function appVersion() {
-  return `<div class="appVersion"><small>V18 · Hybrid search</small>${reloadButton()}</div>`;
+  return `<div class="appVersion"><small>V54 · Hybrid search</small>${reloadButton()}</div>`;
 }
 function timingPicker(key, label, delays) {
   const buttons = delays
@@ -284,7 +285,7 @@ function help() {
         ],
         [
           'Reading the coach',
-          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. V18 ranks your moves and hybrid search checks close decisions. With Bomb search on, the coach and bots also compare spending a bomb or straight flush with keeping it on some leads. They play out each option on the same 32 possible deals. This can take longer. The EV display uses a separate forecast. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
+          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. V54 ranks your moves and hybrid search checks close decisions. With Bomb search on, the coach and bots also compare spending a bomb or straight flush with keeping it on some leads. They play out each option on the same 32 possible deals. This can take longer. The EV display uses a separate forecast. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
         ],
       ]
         .map(
@@ -709,14 +710,15 @@ function compareValues(f, compare) {
   const name = (c) => desc(c.m, s.level);
   return `<div class="forecast"><table aria-label="Expected results for your team">
     <thead><tr><th>Hand forecast</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
-    <tbody>${line('Before move', value)}
+    <tbody>${value ? line('Before move', value) : ''}
     ${choices.map((c) => line(esc(name(c)), c.outlook, c === selected)).join('')}</tbody>
     </table>
-    <div class="row change"><span>EV change from before</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>
+    ${value ? `<div class="row change"><span>EV change from before</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>` : ''}
     ${selected !== best ? `<div class="row change"><span>EV vs coach pick</span><b>${evDiff(prediction.ev, reference.ev)} levels</b></div>` : ''}
     </div>`;
 }
 function planFor(s, choice) {
+  if (s.phase === 0) return [];
   if (choice.groups) return choice.groups;
   const cards = s.hand.slice();
   for (const c of choice.m[2]) cards.splice(cards.indexOf(c), 1);
@@ -825,14 +827,25 @@ function returnLive() {
 
 // Reuse the same return previews across changes of card, sort order and history.
 const returnValues = new WeakMap();
-function returnValue(m) {
-  if (!returnValues.has(table.s)) returnValues.set(table.s, new Map());
-  const cache = returnValues.get(table.s),
+function returnValue(m, g = table) {
+  if (!returnValues.has(g.s)) returnValues.set(g.s, new Map());
+  const cache = returnValues.get(g.s),
     c = m[2][0];
-  if (!cache.has(c)) cache.set(c, GD.estimate(current(), [], m));
+  if (!cache.has(c)) cache.set(c, GD.estimate(g.view(g.s.cur), [], m));
   return cache.get(c);
 }
 const estimateText = (v) => `EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`;
+// The bot return policy uses hand-shape points, which have no level units.
+// Use the same matched-deal forecasts and displayed precision as Compare returns.
+function rankedReturns(g) {
+  return g
+    .options()
+    .map((m) => {
+      const outlook = returnValue(m, g);
+      return { m, outlook, q: Number(outlook.ev.toFixed(2)) };
+    })
+    .sort((a, b) => b.outlook.ev - a.outlook.ev);
+}
 function returnPanel() {
   const state = table.s;
   const moves = table.options();
@@ -844,7 +857,7 @@ function returnPanel() {
     `<div class="stack">
     <p class="small">Estimated team results after returning a card to ${who(state.pending)}. ${pending > 1 ? 'Your partner’s return is simulated. ' : ''}Tap a row to select a card.</p>
     <div class="returnGrid" id="returnList" aria-live="polite"><p class="muted">Comparing returns…</p></div>
-    <small>These are estimates from 32 possible deals. Small differences can be noise. Hint considers groups, straight flushes and what the other player receives.</small></div>`,
+    <small>These are estimates from 32 possible deals. Small differences can be noise. Hint picks the highest EV. Returns tied at the displayed precision get the same grade.</small></div>`,
     'returnEV',
   );
   const list = $('returnList'),
@@ -911,7 +924,7 @@ function board() {
           ? 'Your turn'
           : 'Your lead'
     : s.counts[me]
-      ? who(s.cur) + (s.last ? ' to play' : ' leads')
+      ? who(s.cur) + (ret ? ' returns' : s.last ? ' to play' : ' leads')
       : 'You finished ' + orderTitles[s.out.indexOf(me)];
   const team = full
     ? `<span>Us <b>${ranks[s.levels[me % 2]]}</b> &nbsp; Them <b>${ranks[s.levels[1 - (me % 2)]]}</b></span>`
@@ -1100,16 +1113,26 @@ function scoreLabel(g) {
 }
 // A forced play or auto-pass retires the previous grade. Bot actions leave it in place.
 function lastDecision() {
-  if (!pref.coach || series || table.s.phase !== 1) return;
+  if (!pref.coach || series || table.s.phase > 1) return;
   const n = notes.at(-1);
   if (!n) return;
   const i = table.trace.findLastIndex((e) => e.p === me);
+  if (n.m[0] === 11 && i < 0 && n.at >= handStart() && n.at < table.log.length) return n;
   if (i >= 0 && n.at === table.log.length - table.trace.length + i) return n;
 }
 function moveBadge() {
   const n = lastDecision();
   if (!n) return '';
   const label = rating(n.gap);
+  if (n.m[0] === 11) {
+    const acc = accuracy([n]);
+    return btn(
+      'lastMove',
+      medal(label) + `<span>${acc}</span>`,
+      'moveBadge returnBadge',
+      `aria-label="Review tribute return, ${label}, ${acc} accuracy" title="Tribute return · ${label}"`,
+    );
+  }
   return btn(
     'lastMove',
     medal(label),
@@ -1131,10 +1154,13 @@ function reviewLastMove() {
 }
 function gradeKey() {
   const gap = view === 'feedback' ? feedback.note.gap : null;
-  const rules =
-    gap != null && !feedback.note.policy
+  const returning = gap != null && feedback.note.m[0] === 11;
+  const rules = returning
+    ? 'The coach compares every legal return on the same 32 possible deals. The gap is the difference in displayed EV from the best return, in levels.'
+    : gap != null && !feedback.note.policy
       ? 'This hand used V6. The gap measures how far your play scored below its top choice.'
-      : 'V18 ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. Other plays are graded by the gap to the highest network score.';
+      : (gap != null && feedback.note.policy === 18 ? 'V18' : 'V54') +
+        ' ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. Other plays are graded by the gap to the highest network score.';
   const intro =
     gap == null
       ? 'Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.'
@@ -1145,7 +1171,7 @@ function gradeKey() {
     'Coach ratings',
     `<div class="stack"><p class="small">${rules}</p><p class="small">${intro}</p>
     ${gradeBands.map(([min, , meaning]) => `<div class="row">${scoreLabel(min)}<small>${gap == null ? meaning : min.toFixed(4)}</small></div>`).join('')}
-    <p class="small">The hand forecast estimates outcomes separately. The grade is based on the coach’s ranking, so it can differ from the EV change.</p>${btn('close', 'Got it', 'primary')}</div>`,
+    <p class="small">${returning ? 'Return accuracy starts at 100%. Each 0.01 level beyond a 0.10 gap costs one percentage point. Small forecast differences can be noise.' : 'Play ratings use the coach’s ranking and can differ from forecast EV. Tribute returns use the displayed EV gap.'}</p>${btn('close', 'Got it', 'primary')}</div>`,
   );
 }
 const theme = (s, b) =>
@@ -1172,9 +1198,11 @@ function remember(rec) {
 function analyze(g, m, coaching = true, savedNote = null) {
   // A saved review keeps the recommendation and grade made at the table.
   const s = g.view(g.s.cur),
-    ranked = g.score(m, !!savedNote && !savedNote.policy),
+    ranked = !s.phase
+      ? rankedReturns(g)
+      : g.score(m, !!savedNote && !savedNote.policy, savedNote?.policy ?? 43),
     top = ranked[0],
-    pick = savedNote ? savedNote.b : g.decision().m,
+    pick = savedNote ? savedNote.b : !s.phase ? top.m : g.decision().m,
     best = ranked.find((r) => same(pick, r.m)) || top,
     move = ranked.find((r) => same(m, r.m));
   if (best !== top) ranked.unshift(ranked.splice(ranked.indexOf(best), 1)[0]);
@@ -1188,7 +1216,7 @@ function analyze(g, m, coaching = true, savedNote = null) {
     best,
     move,
     gap,
-    value: coaching ? handValue(g) : null,
+    value: coaching && s.phase ? handValue(g) : null,
     trace: coaching ? g.trace.slice() : [],
   };
 }
@@ -1228,6 +1256,13 @@ function wildFlush(s, best, move) {
 }
 // Use observable facts and layout features for coaching. Scores are relative to this choice set.
 function explain({ s, best, move, gap, ranked }) {
+  if (s.phase === 0) {
+    const name = (c) => cardName(c.m[2][0]);
+    if (move === best)
+      return `Returning ${name(move)} to ${who(s.pending)} had the highest estimated team EV across 32 possible deals.`;
+    if (!gap) return `Returning ${name(move)} tied ${name(best)} for the highest displayed EV.`;
+    return `Returning ${name(move)} to ${who(s.pending)} came out ${gap.toFixed(2)} levels below ${name(best)} across the same 32 possible deals.`;
+  }
   const b = best.m,
     other = (gap < 0.0001 ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) : move) || ranked[1];
   const partner = s.last && rel(s.owner, s.cur) === 2;
@@ -1325,19 +1360,25 @@ function choose(m) {
   if (!mine() || view !== 'table') return;
   close();
   clearTimeout(timer);
-  const pick = table.s.phase === 1 && (series || table.options().length > 1);
+  const pick = table.s.phase <= 1 && (series || table.options().length > 1);
   const report = pick ? analyze(table, m, !!series || pref.coach) : null;
   const note = report && {
     at: table.log.length,
     m,
     b: report.best.m,
-    policy: 18,
-    search: table.decision().stage,
+    policy: 43,
+    solver: 54,
+    search: m[0] === 11 ? 'return' : table.decision().stage,
     gap: Math.round(report.gap * 10000) / 10000,
     ms: Math.max(0, Date.now() - turnStart),
     hint: hinted,
     retry: attempt.retryAt === table.log.length,
-    tag: series ? series.ids[series.at].split('-')[0] : theme(report.s, report.best.m),
+    tag:
+      m[0] === 11
+        ? 'tribute'
+        : series
+          ? series.ids[series.at].split('-')[0]
+          : theme(report.s, report.best.m),
   };
   if (note) notes.push(note);
   delete attempt.retryAt;
@@ -1392,8 +1433,11 @@ function debugReport(f) {
     format: 'Guandan/1',
     build: document.documentElement.dataset.build,
     engine: engineIDs,
-    policy: note.policy === 18 ? 18 : 6,
-    search: ['policy', 'early', 'middle', 'late', 'lead', 'forced'].includes(note.search)
+    solver: note.solver === 54 ? 54 : note.policy === 18 ? 18 : 6,
+    policy: note.policy === 43 ? 43 : note.policy === 18 ? 18 : 6,
+    search: ['policy', 'early', 'middle', 'late', 'lead', 'finish', 'return', 'forced'].includes(
+      note.search,
+    )
       ? note.search
       : 'none',
     mode: f.key ? 'puzzle' : f.game ? 'full' : 'single',
@@ -1488,10 +1532,10 @@ function showFeedback() {
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
  <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
- <div><small>${s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}</small>
+ <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
  <p>${explain(f)}</p></div>
- <div><small>Tap a play to compare forecasts.</small>
- ${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
+ <div><small>${s.phase ? 'Tap a play' : 'Tap a return'} to compare forecasts.</small>
+ ${block(move, (s.phase ? 'Your play' : 'Your return') + (single ? ' · Coach pick' : ''))}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
  ${compareValues(f, compare)}
  <div class="line after">${remainder(s, r)}</div>
  ${
@@ -1524,7 +1568,7 @@ function undoDecision() {
   // Restore from the original deal to just before the decision, including
   // earlier hands and tribute. Later replies belong to the discarded line.
   const restored = new Table({ ...table.save(), log: table.log.slice(0, note.at) });
-  if (restored.s.cur !== me || restored.s.phase !== 1) return;
+  if (restored.s.cur !== me || restored.s.phase !== (note.m[0] === 11 ? 0 : 1)) return;
   clearTimeout(timer);
   table = restored;
   notes = notes.slice(0, -1);
@@ -1893,7 +1937,7 @@ function validRecord(r) {
         validMove(n.m) &&
         validMove(n.b) &&
         Number.isInteger(n.at) &&
-        [...keys, 'shape'].includes(n.tag) &&
+        [...keys, 'shape', 'tribute'].includes(n.tag) &&
         Number.isFinite(n.gap) &&
         Number.isFinite(n.ms),
     ) &&
@@ -2245,7 +2289,7 @@ async function dispatch(action) {
       if (mine()) {
         hinted = true;
         attempt.hints++;
-        selectMove(table.decision().m);
+        selectMove(table.s.phase ? table.decision().m : rankedReturns(table)[0].m);
         saveGame();
       }
       break;

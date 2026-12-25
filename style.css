@@ -3086,3 +3086,18 @@ dialog .switch button {
     gap: 4px;
   }
 }
+
+/* Keep the return grade clear of the turn label on narrow tables. */
+.moveBadge.returnBadge {
+  height: auto;
+  min-height: 46px;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--gold, #ffe9a0);
+  font-weight: 800;
+  text-shadow: 0 1px 3px #00251d;
+}
+.moveBadge.returnBadge .medal {
+  width: 28px;
+  height: 28px;
+}

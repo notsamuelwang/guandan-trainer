@@ -10,6 +10,8 @@ function createGD(packs) {
   ).exports;
   net._initialize?.();
   new Uint8Array(net.memory.buffer, net.weights(), 379636).set(decode(packs[2]));
+  const joint = decode(packs[8]);
+  new Uint8Array(net.memory.buffer, net.joint_weights(), joint.length).set(joint);
   const reader = new TextDecoder();
   const map = Array.from({ length: 54 }, (_, i) =>
     i > 51 ? i : [1, 0, 2, 3][i % 4] * 13 + (i >> 2),
@@ -112,7 +114,44 @@ function createGD(packs) {
 
   let currentLegacy = false;
   const weights = [null, null];
-  function evaluate(s, trace, moves, legacy = false, withBase = false) {
+  // V43 was trained on the original top five, with gaps stored as binary16.
+  // Older WebViews do not have Math.f16round. Round ties to even there too.
+  const half =
+    Math.f16round ||
+    ((v) => {
+      if (!v || !Number.isFinite(v)) return v;
+      const step = 2 ** Math.max(-24, Math.floor(Math.log2(Math.abs(v))) - 10);
+      const a = v / step,
+        lo = Math.floor(a);
+      return (a - lo === 0.5 ? lo + (lo & 1) : Math.round(a)) * step;
+    });
+  function adjust(x, q, hidden) {
+    if (q.length < 2) return 0;
+    let best = 0,
+      out = 0;
+    for (let i = 1; i < q.length; i++) if (q[i] > q[best]) best = i;
+    for (let i = 108; i < 112; i++) if (!x[i]) out++;
+    const group = 3 * Math.min(2, out) + (!x[114] ? 0 : x[113] === 2 ? 1 : 2);
+    const w = new Float32Array(net.memory.buffer, net.joint_weights() + group * 256, 64);
+    const gap = q.map((v) => half(Math.fround(v - q[best])));
+    const order = Array.from(q, (_, i) => i).sort(
+      (a, b) => gap[b] - gap[a] || (b === best) - (a === best) || a - b,
+    );
+    for (let j = 1; j < Math.min(5, q.length); j++) {
+      const i = order[j];
+      if (q.length > 5 && gap[i] === gap[order[5]]) break;
+      let d = 0;
+      for (let k = 0; k < 64; k++) d += (hidden[i * 64 + k] - hidden[best * 64 + k]) * w[k];
+      q[i] = Math.fround(q[i] + Math.max(-0.3, Math.min(0.3, d)));
+    }
+    let pick = 0;
+    for (let i = 1; i < q.length; i++) if (q[i] > q[pick]) pick = i;
+    return pick;
+  }
+  function capture(hidden, offset, n) {
+    hidden.set(new Float32Array(net.memory.buffer, net.hidden_vectors(), 64 * n), offset * 64);
+  }
+  function evaluate(s, trace, moves, legacy = false, withBase = false, policy = 43) {
     if (legacy !== currentLegacy) {
       const idx = +legacy;
       weights[idx] ??= decode(packs[legacy ? 6 : 2]);
@@ -129,6 +168,8 @@ function createGD(packs) {
       });
     }
     const x = observation(s, trace),
+      hidden =
+        !legacy && policy === 43 && moves.length > 1 ? new Float32Array(moves.length * 64) : null,
       rows = [];
     const buf = new Uint8Array(net.memory.buffer, net.buffer(), 132 + 56 * 256);
     buf.set(x);
@@ -141,6 +182,7 @@ function createGD(packs) {
         buf.set(translate(m, s.level), offset + 54);
       });
       const out = new Float32Array(net.memory.buffer, net.evaluate(batch.length), batch.length * 33);
+      if (hidden) capture(hidden, start, batch.length);
       batch.forEach((m, i) => {
         let f = out.slice(i * 33 + 1, i * 33 + 33);
         rows.push({
@@ -154,6 +196,11 @@ function createGD(packs) {
           singles: Math.round(f[7] / 0.33),
         });
       });
+    }
+    if (hidden) {
+      const q = rows.map((r) => r.q);
+      adjust(x, q, hidden);
+      rows.forEach((r, i) => (r.q = q[i]));
     }
     return rows;
   }
@@ -170,23 +217,30 @@ function createGD(packs) {
         rollout(obs, actions, n) {
           const buf = new Uint8Array(net.memory.buffer, net.buffer(), 132 + 256 * 56);
           buf.set(bytes(obs, 129));
+          const q = leadRollout === 43 ? new Float32Array(n) : null;
+          const h = q ? new Float32Array(n * 64) : null;
           let best = -Infinity,
             picked = 0;
           for (let i = 0; i < n; i += 256) {
             const count = Math.min(n - i, 256);
             buf.set(bytes(actions + 56 * i, count * 56), 132);
-            // The short-lead check uses the full V18 policy on every simulated
+            // Finish and bomb checks use the full policy on every simulated
             // turn. Ordinary hybrid search keeps the smaller V3 continuation.
             const stride = leadRollout ? 33 : 1;
             const ptr = leadRollout ? net.evaluate(count) : net.rollout(count);
             const row = new Float32Array(net.memory.buffer, ptr, count * stride);
+            if (q) {
+              capture(h, i, count);
+              for (let j = 0; j < count; j++) q[i + j] = row[j * stride];
+              continue;
+            }
             for (let j = 0; j < count; j++)
               if (row[j * stride] > best) {
                 best = row[j * stride];
                 picked = i + j;
               }
           }
-          return picked;
+          return q ? adjust(buf, q, h) : picked;
         },
         leaf(obs, cards, actor) {
           const hands = Array.from({ length: 4 }, (_, p) => bytes(cards + p * 54, 54));
@@ -276,7 +330,34 @@ function createGD(packs) {
     }
     return [...choices];
   }
-  function checkLead(rows, seed, hybrid, choices) {
+  // Cover different play types near a finish, outside ordinary close calls.
+  function finishChoices(rows, rank, threshold) {
+    const best = rank[0],
+      arms = [best],
+      backup = [],
+      seen = new Set([rows[best].m[0]]);
+    for (const i of rank.slice(1)) {
+      const gap = rows[best].q - rows[i].q;
+      if (gap > 0.6) break;
+      if ([...arms, ...backup].some((j) => rows[i].base.every((v, k) => v === rows[j].base[k])))
+        continue;
+      if (gap <= threshold) return [];
+      const kind = rows[i].m[0];
+      if (arms.length === 1 || !seen.has(kind)) {
+        arms.push(i);
+        seen.add(kind);
+        if (arms.length === 4) break;
+      } else if (backup.length < 2) backup.push(i);
+    }
+    return arms.length > 1 ? arms.concat(backup).slice(0, 4) : [];
+  }
+  function jointDraws(seed, n, late) {
+    const ptr = net.rank_draws(seed, n, +late);
+    if (!ptr) throw Error('Invalid public hand sizes');
+    const hands = new Uint8Array(net.memory.buffer, ptr, n * 162);
+    new Uint8Array(solver.memory.buffer, solver.samples(), hands.length).set(hands);
+  }
+  function checkLead(rows, seed, hybrid, choices, policy, sampled, stage = 'lead') {
     const before = hybrid.after,
       arms = [...new Set([before, ...choices])],
       worlds = 32;
@@ -284,10 +365,11 @@ function createGD(packs) {
       squares = arms.map(() => 0);
     // draw() only samples the public position. roll() clones that same sample
     // for each choice. 432 turns cover a whole double deck even with passes.
-    leadRollout = true;
+    leadRollout = policy;
     try {
       for (let j = 0; j < worlds; j++) {
-        solver.draw(seed, j);
+        if (sampled) solver.draw_joint(j);
+        else solver.draw(seed, j);
         const base = solver.roll(before, 432);
         sums[0] += base;
         for (let i = 1; i < arms.length; i++) {
@@ -300,7 +382,7 @@ function createGD(packs) {
       leadRollout = false;
     }
     // Compare each paired advantage to one standard error plus a small
-    // penalty for falling behind the original pick in the V18 ranking.
+    // penalty for falling behind the original pick in the policy ranking.
     const ev = sums.map((n) => n / worlds);
     let pick = 0,
       margin = 0;
@@ -313,10 +395,10 @@ function createGD(packs) {
         margin = gain;
       }
     }
-    return { stage: 'lead', before, after: arms[pick], worlds, arms, ev };
+    return { stage, before, after: arms[pick], worlds, arms, ev };
   }
-  function search(s, trace, moves, seed, leadSearch = true) {
-    const rows = evaluate(s, trace, moves, false, true);
+  function search(s, trace, moves, seed, leadSearch = true, policy = 43) {
+    const rows = evaluate(s, trace, moves, false, true, policy);
     const rank = rows.map((r, i) => i).sort((i, j) => rows[j].q - rows[i].q);
     const before = rank[0],
       result = { before, after: before, stage: 'policy', worlds: 0 };
@@ -327,7 +409,11 @@ function createGD(packs) {
     const threshold = early ? 0.08 : late ? 1.3 : 0.145;
     const choices = leadSearch && !late ? leadChoices(s, rows, rank) : [];
     const close = rows[before].q - rows[rank[1]].q <= threshold;
-    if (!close && !choices.length) return result;
+    const finish =
+      policy === 43 && !late && Math.min(...s.counts) <= 5
+        ? finishChoices(rows, rank, threshold)
+        : [];
+    if (!close && !choices.length && !finish.length) return result;
     if (seed == null) {
       seed = 2166136261;
       for (const b of observation(s, trace)) seed = Math.imul(seed ^ b, 16777619);
@@ -345,13 +431,30 @@ function createGD(packs) {
         alts.push(i);
       }
     }
-    if (!late && !choices.length && !alts.length) return result;
+    if (!late && !choices.length && !alts.length && !finish.length) return result;
     prepare(s, trace, rows);
-    if (late) return { ...result, stage: 'late', worlds: 40, after: solver.solve_late(before, seed) };
-    const hybrid = alts.length ? checkClose(before, alts, gap, seed, early) : result;
-    return choices.length ? checkLead(rows, seed, hybrid, choices) : hybrid;
+    // The joint sampler has no transfer constraints. Keep the conditioned
+    // sampler for tribute, and the normal endgame for match rewards.
+    const sampled =
+      policy === 43 &&
+      !s.anti &&
+      !s.tribute.length &&
+      (late ? s.out.length < 2 && s.round === 1 : !early);
+    if (sampled && (late || alts.length)) jointDraws(seed, late ? 40 : 36, late);
+    if (late)
+      return {
+        ...result,
+        stage: 'late',
+        worlds: 40,
+        after: solver.solve_late(before, seed, sampled),
+      };
+    let hybrid = alts.length ? checkClose(before, alts, gap, seed, early, sampled) : result;
+    // Draw count affects the random stream used to assign physical copies.
+    if (sampled && (finish.length || choices.length)) jointDraws(seed, 32, false);
+    if (finish.length) hybrid = checkLead(rows, seed, result, finish, policy, sampled, 'finish');
+    return choices.length ? checkLead(rows, seed, hybrid, choices, policy, sampled) : hybrid;
   }
-  function checkClose(before, alts, gap, seed, early) {
+  function checkClose(before, alts, gap, seed, early, sampled) {
     const n = early ? 16 : 36,
       depth = early ? 10 : 432;
     const delta = new Map(alts.map((i) => [i, []]));
@@ -359,7 +462,8 @@ function createGD(packs) {
     const scout = (i) => mean(i) - 0.65 * gap(i);
     for (let j = 0; j < n; j++) {
       if (j === 12 && alts.length > 1) alts = [alts.reduce((a, b) => (scout(b) > scout(a) ? b : a))];
-      solver.draw(seed, j);
+      if (sampled) solver.draw_joint(j);
+      else solver.draw(seed, j);
       const base = solver.roll(before, depth);
       for (const i of alts) delta.get(i).push(solver.roll(i, depth) - base);
     }
@@ -492,10 +596,12 @@ function createGD(packs) {
       this.log.push(null);
       this.s = this.view(0);
     }
-    score(extra, legacy = false) {
+    score(extra, legacy = false, policy = 43) {
       const moves = this.options();
       if (extra && !moves.some((m) => same(m, extra))) moves.push(extra);
-      return evaluate(this.view(this.s.cur), this.trace, moves, legacy).sort((a, b) => b.q - a.q);
+      return evaluate(this.view(this.s.cur), this.trace, moves, legacy, false, policy).sort(
+        (a, b) => b.q - a.q,
+      );
     }
     think() {
       return decision(this, true);
