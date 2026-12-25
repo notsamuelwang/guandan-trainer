@@ -181,7 +181,11 @@ function createGD(packs) {
         for (let c of m[2]) buf[offset + map[c]]++;
         buf.set(translate(m, s.level), offset + 54);
       });
-      const out = new Float32Array(net.memory.buffer, net.evaluate(batch.length), batch.length * 33);
+      const out = new Float32Array(
+        net.memory.buffer,
+        net.evaluate(batch.length),
+        batch.length * 33,
+      );
       if (hidden) capture(hidden, start, batch.length);
       batch.forEach((m, i) => {
         let f = out.slice(i * 33 + 1, i * 33 + 33);
@@ -459,7 +463,8 @@ function createGD(packs) {
     if (!late && !choices.length && !alts.length && !finish.length) return result;
     prepare(s, trace, rows);
     const transfers = !!(s.anti || s.tribute.length);
-    const joint = policy === 43 && !transfers && (late ? s.out.length < 2 && s.round === 1 : !early);
+    const joint =
+      policy === 43 && !transfers && (late ? s.out.length < 2 && s.round === 1 : !early);
     const sampled = transfers || joint;
     if (transfers) {
       const closeDeals = alts.length ? (early ? 16 : 36) : 0;
@@ -496,7 +501,8 @@ function createGD(packs) {
     const mean = (i) => delta.get(i).reduce((a, b) => a + b, 0) / delta.get(i).length;
     const scout = (i) => mean(i) - 0.65 * gap(i);
     for (let j = 0; j < n; j++) {
-      if (j === 12 && alts.length > 1) alts = [alts.reduce((a, b) => (scout(b) > scout(a) ? b : a))];
+      if (j === 12 && alts.length > 1)
+        alts = [alts.reduce((a, b) => (scout(b) > scout(a) ? b : a))];
       if (sampled) solver.draw_joint(j);
       else solver.draw(seed, j);
       const base = solver.roll(before, depth);
@@ -518,6 +524,61 @@ function createGD(packs) {
     };
   }
 
+  function rankChange(s, x) {
+    const side = s.cur % 2 ^ Number(x < 0);
+    return Math.sign(x) * Math.min(Math.abs(x), 12 - s.levels[side]);
+  }
+  function expectedProgress(s, prob) {
+    if (s.level === 12 || !s.levels.some((x) => x >= 10)) return null;
+    return prob.reduce((sum, p, i) => sum + p * rankChange(s, levels[i]), 0);
+  }
+  // A network score difference alone cannot establish that somebody lost
+  // levels. Play both choices to the end on the same independent public deals.
+  function comparePlay(s, trace, recommended, played, full) {
+    const draw = sampleDeals(s, trace, 0x4b7ac261);
+    const legal = simulationAt(s, trace, draw()).options();
+    const ids = [recommended, played].map((m) => legal.findIndex((a) => same(a, m)));
+    const n = 32;
+    // The normal search uses the hand score. Include a second check of
+    // actual rank progress near A, where several wins can advance equally.
+    const capped = full && s.level !== 12 && s.levels.some((x) => x >= 10);
+    const results = [];
+    const fast = ids.every((i) => i >= 0);
+    if (fast) prepare(s, trace, evaluate(s, trace, legal));
+    // A manually chosen suit can be missing from the representative legal
+    // menu. Use the actual cards on the rules table in that case.
+    function play(hands, action) {
+      const g = simulationAt(s, trace, hands);
+      g.act(action);
+      while (g.s.phase === 1) g.act(g.best());
+      return (g.s.result.win === s.cur % 2 ? 1 : -1) * g.s.result.gain;
+    }
+    try {
+      leadRollout = 43;
+      for (let j = 0; j < n; j++) {
+        const hands = draw();
+        if (fast) {
+          const dest = new Uint8Array(solver.memory.buffer, solver.samples(), 162);
+          for (let r = 0; r < 3; r++) dest.set(hands[(s.cur + 1 + r) % 4], r * 54);
+          solver.draw_joint(0);
+          results.push([solver.roll(ids[0], 432), solver.roll(ids[1], 432)]);
+        } else results.push([play(hands, recommended), play(hands, played)]);
+      }
+    } finally {
+      leadRollout = false;
+    }
+    function summary(convert) {
+      const d = results.map(([a, b]) => convert(a) - convert(b));
+      const mean = d.reduce((a, b) => a + b, 0) / n;
+      const se = Math.sqrt(d.reduce((t, v) => t + (v - mean) ** 2, 0) / (n * (n - 1)));
+      return { mean, se };
+    }
+    const hand = summary((x) => x);
+    const progress = capped ? summary((x) => rankChange(s, x)) : null;
+    const clear = (r) => r.mean >= 0.1 && r.mean > 1.65 * r.se;
+    return { n, hand, progress, close: !clear(hand) || !!(progress && !clear(progress)) };
+  }
+
   // Start work during the bot delay or while a person considers their move.
   // A stale result stays with its old position. Inline/offline builds can run synchronously.
   const decisions = new WeakMap(),
@@ -536,7 +597,7 @@ function createGD(packs) {
           ')(',
           JSON.stringify(packs),
           ');',
-          'onmessage=({data:{id,args}})=>postMessage({id,result:GD.search(...args)});',
+          'onmessage=({data:{id,args,check}})=>postMessage({id,result:(check?GD.comparePlay:GD.search)(...args)});',
         ],
         { type: 'text/javascript' },
       ),
@@ -558,6 +619,17 @@ function createGD(packs) {
       URL.revokeObjectURL(url);
     }
     return worker;
+  }
+  async function checkPlay(...args) {
+    if (startWorker()) {
+      const id = ++sequence;
+      const result = await new Promise((resolve) => {
+        jobs.set(id, resolve);
+        worker.postMessage({ id, args, check: true });
+      });
+      if (result) return result;
+    }
+    return comparePlay(...args);
   }
   function decision(g, background = false) {
     const state = g.s;
@@ -654,7 +726,7 @@ function createGD(packs) {
   }
   new Uint8Array(net.memory.buffer, net.value_weights(), 413680).set(decode(packs[3]));
   // Sample only from the observing seat's information, never the game seed.
-  function sampleDeals(s, trace) {
+  function sampleDeals(s, trace, salt = 0) {
     const free = new Array(54).fill(2);
     const known = Array.from({ length: 4 }, () => new Uint8Array(54));
     for (const [from, to, c] of s.tribute) {
@@ -669,7 +741,7 @@ function createGD(packs) {
     for (const c of s.hand) known[s.cur][c]++;
     const seats = [],
       pool = [];
-    let state = 2166136261;
+    let state = 2166136261 ^ salt;
     for (const n of observation(s, trace)) state = Math.imul(state ^ n, 16777619);
     // Keep the same sample set for a live decision and its replay.
     const random = () => {
@@ -806,15 +878,107 @@ function createGD(packs) {
     return g;
   }
   const levels = [-3, -2, -1, 1, 2, 3];
-  // Fit on independent v6 self-play deals with hidden cards sampled exactly as in the app.
-  // A shared correction for all options avoids favoring any move or changing the coach.
-  function calibrate(prob, total) {
-    const progress = Math.min(1, Math.max(0, (108 - total) / 54));
-    const bias = -0.04672 - 0.065187 * progress;
-    const weights = prob.map((p, k) =>
-      Math.exp(0.32719 * Math.log(Math.max(1e-9, p)) + levels[k] * bias),
+  // Public information at the decision. Use the same adjustment for all
+  // alternatives, including a return that has not yet been made.
+  function forecastContext(s) {
+    const p = s.cur,
+      own = p % 2;
+    const counts = Array.from({ length: 4 }, (_, i) => s.counts[(p + i) % 4]);
+    const [me, left, partner, right] = counts;
+    const total = me + left + partner + right;
+    const progress = Math.min(1, (108 - total) / 72);
+    const gifts = s.tribute.filter((t) => !t[3]);
+    let recipient = 0,
+      teammate = 0,
+      paying = 0;
+    for (const [from, to, card] of gifts) {
+      if (to === p) recipient++;
+      if (to === (p + 2) % 4) teammate++;
+      if (from === p) paying++;
+    }
+    const swing = gifts.reduce((x, [from, to]) => x + (to % 2 === own) - (from % 2 === own), 0);
+    const denied = s.anti ? (s.result.order[3] % 2 === own ? 1 : -1) : 0;
+    const ranks = new Uint8Array(13);
+    let wild = 0,
+      small = 0,
+      big = 0,
+      high = 0;
+    for (const c of s.hand) {
+      if (c === 53) big++;
+      else if (c === 52) small++;
+      else if (c === 4 * s.level + 1) wild++;
+      else {
+        const r = c >> 2;
+        ranks[r]++;
+        if (r === s.level || r === 12) high++;
+      }
+    }
+    const bombs = ranks.filter((n) => n >= 4).length;
+    const triples = ranks.filter((n) => n === 3).length;
+    const singles = ranks.filter((n) => n === 1).length;
+    const lead = s.phase && !s.last ? 1 : 0;
+    const ally = s.last && s.owner % 2 === own ? 1 : 0;
+    const edge = Math.min(left, right) - Math.min(me, partner);
+    return [
+      progress,
+      +!s.phase,
+      swing,
+      swing * progress,
+      recipient,
+      teammate,
+      paying,
+      denied,
+      denied * progress,
+      lead,
+      ally,
+      s.passes / 2,
+      (partner - me) / 8,
+      (left + right - me - partner) / 12,
+      edge / 8,
+      1 / me,
+      1 / partner,
+      1 / left + 1 / right,
+      +(me <= 5),
+      +(partner <= 5),
+      +(Math.min(left, right) <= 5),
+      high / 2,
+      wild,
+      small,
+      big,
+      bombs,
+      triples / 2,
+      singles / 4,
+      lead * progress,
+      ally * progress,
+    ];
+  }
+  // Fitted on V43 self-play. Only the displayed outcome distribution is
+  // adjusted. Search continues to use the original V7 leaf evaluator.
+  function calibrate(prob, s) {
+    const context = forecastContext(s);
+    const base = [0.9357541, 0.0887678, 0.3588751, -0.1133074, -0.7989637, -0.4711259];
+    const gain = [
+      -0.066053, 0.0380192, 0.0376611, -0.0511685, 0.0526149, 0.0681014, -0.0688119, -0.020599,
+      -0.0297304, 0.035657, -0.0247228, 0.0051289, -0.0298098, 0.3437509, 0.0106153, 0.0625955,
+      -0.0910851, 0.0956811, 0.1293618, 0.0712063, -0.0256759, 0.0136086, 0.1117293, 0.016983,
+      0.0335166, 0.0899567, 0.0092718, -0.0295553, 0.0222348, 0.0898144,
+    ];
+    const spread = [
+      0.0663097, -0.0068886, -0.0362447, 0.0397324, -0.031927, 0.0145577, -0.0600925, -0.0540766,
+      -0.0100296, 0.0306511, -0.0154722, 0.0144572, 0.0155714,
+    ];
+    const features = [0, 1, 3, 13, 14, 15, 16, 17, 21, 22, 23, 24, 25];
+    const tilt = gain.reduce((v, w, j) => v + w * context[j], 0);
+    const width = spread.reduce((v, w, j) => v + w * context[features[j]], 0);
+    const weights = prob.map((p, i) =>
+      Math.exp(
+        0.2740518 * Math.log(Math.max(1e-9, p)) +
+          base[i] +
+          levels[i] * tilt +
+          (Math.abs(levels[i]) - 2) * width,
+      ),
     );
-    const sum = weights.reduce((a, b) => a + b);
+    const sum = weights.reduce((a, b) => a + b, 0);
     for (let i = 0; i < 6; i++) prob[i] = weights[i] / sum;
   }
   function estimate(s, trace, move = null, raw = false) {
@@ -844,6 +1008,12 @@ function createGD(packs) {
         } else if (legal.length === 1) {
           move = legal[0];
           basis = 'forced';
+        } else {
+          // Anchor the board to a playable continuation, without a second search.
+          // Score only the legal menu, including for a hand with a custom suit choice.
+          const rows = evaluate(s, trace, legal);
+          move = rows.reduce((a, b) => (b.q > a.q ? b : a)).m;
+          basis = 'policy';
         }
       }
     }
@@ -888,10 +1058,7 @@ function createGD(packs) {
     }
     // Never adjust actual rollout results or a position with a known winning team.
     if (!raw && !late && !order.length && (!move || move[2].length !== s.hand.length))
-      calibrate(
-        prob,
-        s.counts.reduce((a, b) => a + b),
-      );
+      calibrate(prob, s);
     const ev = prob.reduce((v, p, k) => v + p * levels[k], 0);
     return {
       ev,
@@ -900,11 +1067,11 @@ function createGD(packs) {
       prob,
       n,
       late,
-      ...(basis ? { basis } : {}),
+      ...(basis ? { basis, baseline: move } : {}),
     };
   }
   // Construct an actual example cover. Use the rules engine to pick physical cards for each lead.
-  function groupHand(cards, level, target) {
+  function groupHand(cards, level) {
     if (!cards.length) return [];
     const start = new Uint8Array(54);
     cards.forEach((c) => start[c]++);
@@ -914,17 +1081,27 @@ function createGD(packs) {
       path = [];
     let best = null,
       budget = 750;
+    // Among short plans prefer fewer loose singles, then preserve bombs.
+    // Explore ties within the same bounded budget instead of stopping at
+    // the network's first estimate of the number of groups.
+    const quality = (a) => a.reduce((v, m) => v + (m[0] === 1 ? 32 : m[0] >= 8 ? -1 : 0), 0);
     const category = (c) => (c === level * 4 + 1 ? 15 : rk(c));
     const weight = (m) => m[2].length + (m[0] >= 8 ? 1.5 : 0);
     function visit(hand, left) {
       if (!left) {
-        if (!best || path.length < best.length) best = path.slice();
+        if (
+          !best ||
+          path.length < best.length ||
+          (path.length === best.length && quality(path) < quality(best))
+        )
+          best = path.slice();
         return;
       }
-      if (budget <= 0 || (best && (best.length <= target || path.length + 1 >= best.length))) return;
+      if (budget <= 0 || (best && path.length + 1 > best.length)) return;
       const key = String.fromCharCode(...hand);
-      if ((seen.get(key) ?? Infinity) <= path.length) return;
-      seen.set(key, path.length);
+      const cost = path.length * 1024 + quality(path);
+      if ((seen.get(key) ?? Infinity) <= cost) return;
+      seen.set(key, cost);
       budget--;
       const moves = simulationAt(snapshot, [], [hand, blank, blank, blank]).options();
       const ways = new Uint16Array(16);
@@ -933,7 +1110,7 @@ function createGD(packs) {
         longest = Math.max(longest, m[2].length);
         for (const rank of new Set(m[2].map(category))) ways[rank]++;
       }
-      if (best && path.length + Math.ceil(left / longest) >= best.length) return;
+      if (best && path.length + Math.ceil(left / longest) > best.length) return;
       let pivot = -1;
       for (let k = 0; k < ways.length; k++)
         if (ways[k] && (pivot === -1 || ways[k] < ways[pivot])) pivot = k;
@@ -946,7 +1123,7 @@ function createGD(packs) {
         path.push(m);
         visit(next, left - m[2].length);
         path.pop();
-        if (budget <= 0 || best?.length <= target) return;
+        if (budget <= 0) return;
       }
     }
     visit(start, cards.length);
@@ -954,6 +1131,9 @@ function createGD(packs) {
   }
   return {
     Table,
+    expectedProgress,
+    comparePlay,
+    checkPlay,
     search,
     belief,
     rel,

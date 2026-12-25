@@ -38,7 +38,8 @@ const glyph = {
 };
 const ic = (id, fill = false) =>
   `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" ${fill ? 'style="fill:currentColor"' : ''}><path d="${glyph[id]}"/></svg>`;
-const btn = (a, v, c = '', more = '') => `<button data-act="${a}" class="${c}" ${more}>${v}</button>`;
+const btn = (a, v, c = '', more = '') =>
+  `<button data-act="${a}" class="${c}" ${more}>${v}</button>`;
 const circle = (a, i, label, more = '') =>
   btn(a, ic(i), 'round', `aria-label="${label}" title="${label}" ${more}`);
 const toggle = (k, label, icon, detail = '') =>
@@ -285,7 +286,7 @@ function help() {
         ],
         [
           'Reading the coach',
-          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. V54 ranks your moves and hybrid search checks close decisions. With Bomb search on, the coach and bots also compare spending a bomb or straight flush with keeping it on some leads. They play out each option on the same 32 possible deals. This can take longer. The EV display uses a separate forecast. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
+          'Hand EV is the expected signed hand score. On the table it assumes the top network play before search. Tap EV for the outcome breakdown. V54 ranks your moves and hybrid search checks close decisions. With Bomb search on, the coach and bots also compare spending a bomb or straight flush with keeping it on some leads. They play out each option on the same 32 possible deals. This can take longer. The EV display uses a separate forecast. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
         ],
       ]
         .map(
@@ -702,11 +703,15 @@ function valueDetails(v) {
       ? '<p>You can go out first now. These odds assume you do.</p>'
       : v.basis === 'forced'
         ? '<p>Based on your only legal move.</p>'
-        : '';
+        : v.basis === 'policy'
+          ? '<p>Assumes the top network play before search.</p>'
+          : '';
+  const progress = table.game ? GD.expectedProgress(table.s, v.prob) : null;
   return `${basis}<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
     <div><small>Team win</small><strong>${chance(v.win)}</strong></div>
     <div><small>1–2 finish</small><strong>${chance(v.sweep)}</strong></div></div>
-    <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>`;
+    <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>
+    ${progress == null ? '' : `<p>Expected change in your level lead <b>${evNum(progress)}</b>. Your team can advance only as far as A.</p>`}`;
 }
 // Use the values as displayed, so the difference always agrees to the cent.
 const evDiff = (after, before) =>
@@ -724,13 +729,16 @@ function compareValues(f, compare) {
   const prediction = selected.outlook;
   const reference = best.outlook;
   const name = (c) => desc(c.m, s.level);
+  const anchor = value?.baseline && choices.find((c) => same(c.m, value.baseline));
+  const progress = f.game ? GD.expectedProgress(s, prediction.prob) : null;
   return `<div class="forecast"><table aria-label="Expected results for your team">
     <thead><tr><th>Hand forecast</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
-    <tbody>${value ? line(value.basis === 'finish' ? 'If you go out' : value.basis === 'forced' ? 'Only move' : 'Before move', value) : ''}
+    <tbody>${value && !anchor ? line(value.basis === 'policy' ? 'Network · ' + esc(desc(value.baseline, s.level)) : value.basis === 'finish' ? 'If you go out' : 'Only move', value) : ''}
     ${choices.map((c) => line(esc(name(c)), c.outlook, c === selected)).join('')}</tbody>
     </table>
-    ${value ? `<div class="row change"><span>${value.basis === 'finish' ? 'EV vs going out' : 'EV change from before'}</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>` : ''}
+    ${value && anchor !== best ? `<div class="row change"><span>${value.basis === 'finish' ? 'EV vs going out' : 'EV vs network pick'}</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>` : ''}
     ${selected !== best ? `<div class="row change"><span>EV vs coach pick</span><b>${evDiff(prediction.ev, reference.ev)} levels</b></div>` : ''}
+    ${progress == null ? '' : `<div class="row change"><span>Level lead change · capped at A</span><b>${evNum(progress)}</b></div>`}
     </div>`;
 }
 function planFor(s, choice) {
@@ -738,7 +746,7 @@ function planFor(s, choice) {
   if (choice.groups) return choice.groups;
   const cards = s.hand.slice();
   for (const c of choice.m[2]) cards.splice(cards.indexOf(c), 1);
-  return (choice.groups = GD.groupHand(cards, s.level, choice.turns));
+  return (choice.groups = GD.groupHand(cards, s.level));
 }
 function remainder(s, choice) {
   const cards = sorted(s);
@@ -808,7 +816,9 @@ function seekMove(pos) {
   const descAt = (index) => {
     if (index === 0) return 'Deal';
     const frame = lookback.frames[index];
-    return who(frame.p) + ' · ' + (frame.m[0] === 11 ? 'Return ' : '') + desc(frame.m, frame.s.level);
+    return (
+      who(frame.p) + ' · ' + (frame.m[0] === 11 ? 'Return ' : '') + desc(frame.m, frame.s.level)
+    );
   };
   const first = Math.max(0, Math.min(pos - 1, n - 2));
   const nearby = Array.from({ length: Math.min(3, n + 1) }, (_, i) => {
@@ -1128,8 +1138,9 @@ const gradeSymbols = {
 };
 const medal = (label) =>
   `<span aria-hidden="true" class="medal ${label.toLowerCase()}">${gradeSymbols[label]}</span>`;
-function scoreLabel(g) {
-  const label = rating(g);
+const noteRating = (n) => (n.check?.close ? 'Excellent' : rating(n.gap));
+function scoreLabel(g, check) {
+  const label = noteRating({ gap: g, check });
   return `<span class="grade">${medal(label)}${label}</span>`;
 }
 // A forced play or auto-pass retires the previous grade. Bot actions leave it in place.
@@ -1144,7 +1155,7 @@ function lastDecision() {
 function moveBadge() {
   const n = lastDecision();
   if (!n) return '';
-  const label = rating(n.gap);
+  const label = noteRating(n);
   if (n.m[0] === 11) {
     const acc = accuracy([n]);
     return btn(
@@ -1174,20 +1185,33 @@ function reviewLastMove() {
   window.scrollTo(0, 0);
 }
 function gradeKey() {
-  const gap = view === 'feedback' ? feedback.note.gap : null;
+  const check = view === 'feedback' ? feedback.note.check : null;
+  const gap = view === 'feedback' ? (check?.policyGap ?? feedback.note.gap) : null;
   const returning = gap != null && feedback.note.m[0] === 11;
-  const rules = returning
-    ? 'The coach compares every legal return on the same 32 possible deals. The gap is the difference in displayed EV from the best return, in levels.'
-    : gap != null && !feedback.note.policy
-      ? 'This hand used V6. The gap measures how far your play scored below its top choice.'
-      : (gap != null && feedback.note.policy === 18 ? 'V18' : 'V54') +
-        ' ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. Other plays are graded by the gap to the highest network score.';
+  const rules = check
+    ? 'The coach played your move and its pick on the same 32 possible deals. ' +
+      (check.close
+        ? 'There was no clear loss, so your move received full accuracy credit.'
+        : 'The comparison supported the coach’s pick. The network score sets the grade.') +
+      (check.progress
+        ? ' Near A the coach also checks how far each team can actually advance.'
+        : '')
+    : returning
+      ? 'The coach compares every legal return on the same 32 possible deals. The gap is the difference in displayed EV from the best return, in levels.'
+      : gap != null && !feedback.note.policy
+        ? 'This hand used V6. The gap measures how far your play scored below its top choice.'
+        : (gap != null && feedback.note.policy === 18 ? 'V18' : 'V54') +
+          ' ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. A new penalty needs support from a direct comparison on 32 deals. Earlier reviews keep their original grades.';
   const intro =
     gap == null
       ? 'Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.'
-      : 'Your recorded score gap was <b>' +
-        gap.toFixed(4) +
-        '</b>. Each grade starts at the gap shown below.';
+      : check?.close
+        ? 'The original network gap was <b>' +
+          gap.toFixed(4) +
+          '</b>. The paired check overrode that penalty.'
+        : 'Your recorded score gap was <b>' +
+          gap.toFixed(4) +
+          '</b>. Each grade starts at the gap shown below.';
   modal(
     'Coach ratings',
     `<div class="stack"><p class="small">${rules}</p><p class="small">${intro}</p>
@@ -1276,7 +1300,7 @@ function wildFlush(s, best, move) {
   return fill + ' ' + effect + keep;
 }
 // Use observable facts and layout features for coaching. Scores are relative to this choice set.
-function explain({ s, best, move, gap, ranked }) {
+function explain({ s, best, move, gap, ranked, note, game }) {
   if (s.phase === 0) {
     const name = (c) => cardName(c.m[2][0]);
     if (move === best)
@@ -1284,8 +1308,37 @@ function explain({ s, best, move, gap, ranked }) {
     if (!gap) return `Returning ${name(move)} tied ${name(best)} for the highest displayed EV.`;
     return `Returning ${name(move)} to ${who(s.pending)} came out ${gap.toFixed(2)} levels below ${name(best)} across the same 32 possible deals.`;
   }
+  if (note?.check?.close) {
+    const p = best.m;
+    let reason = 'No clear loss across 32 deals. You get full credit.';
+    if (s.last && !move.m[0] && p[0] === 2 && p[1] === 13) {
+      const wild = 4 * s.level + 1;
+      const natural = s.hand.filter((c) => c !== wild && c >> 2 === s.level);
+      const straight = [8, 9, 10, 11, 12].every((r) =>
+        s.hand.some((c) => c !== wild && c >> 2 === r),
+      );
+      if (
+        s.level >= 8 &&
+        straight &&
+        natural.length === 2 &&
+        s.hand.includes(wild) &&
+        !p[2].includes(wild)
+      )
+        reason +=
+          ' Passing keeps a natural 10–A. If you play the pair, that straight will need your wild ' +
+          cardName(wild) +
+          '.';
+      else reason += ' Passing saves the level pair. Playing it takes the lead for now.';
+    } else if (s.last && !move.m[0] && rel(s.owner, s.cur) === 2)
+      reason += ' Passing gives your partner a chance to keep the lead.';
+    else if (p[0] === 9 && p[2].includes(s.level * 4 + 1) && !move.m[2].includes(s.level * 4 + 1))
+      reason += ' Your play saves the wild. The coach would spend it on a straight flush.';
+    if (game && s.levels[s.cur % 2] === 11) reason += ' Any win takes your team to A.';
+    return reason;
+  }
   const b = best.m,
-    other = (gap < 0.0001 ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) : move) || ranked[1];
+    other =
+      (gap < 0.0001 ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) : move) || ranked[1];
   const partner = s.last && rel(s.owner, s.cur) === 2;
   const tips = [];
   if (b[2].length === s.hand.length)
@@ -1299,7 +1352,9 @@ function explain({ s, best, move, gap, ranked }) {
     );
   }
   const preserves = (play, flush) =>
-    flush.every((c) => s.hand.filter((k) => k === c).length > play[2].filter((k) => k === c).length);
+    flush.every(
+      (c) => s.hand.filter((k) => k === c).length > play[2].filter((k) => k === c).length,
+    );
   const flush =
     other &&
     other.m[0] &&
@@ -1314,7 +1369,9 @@ function explain({ s, best, move, gap, ranked }) {
     );
   if (flush)
     tips.push(
-      'The coach’s pick keeps the ' + flush.m[2].map(cardName).join(' ') + ' straight flush intact.',
+      'The coach’s pick keeps the ' +
+        flush.m[2].map(cardName).join(' ') +
+        ' straight flush intact.',
     );
   else if (other?.f[31] && !best.f[31] && b[0] !== 9)
     tips.push('This line preserves a possible straight flush. The alternative breaks it up.');
@@ -1330,7 +1387,9 @@ function explain({ s, best, move, gap, ranked }) {
           : 'Your partner has gone out. If nobody beats their last play, the lead passes to you.',
       );
     else if (other?.m[0] >= 8)
-      tips.push('Passing keeps a bomb in reserve. You can use it to take the lead on a later trick.');
+      tips.push(
+        'Passing keeps a bomb in reserve. You can use it to take the lead on a later trick.',
+      );
     else if (other)
       tips.push(
         'Passing preserves your current groups. You can still respond if someone raises the trick before it closes.',
@@ -1350,12 +1409,7 @@ function explain({ s, best, move, gap, ranked }) {
       tips.push(
         'This takes the lead away from your partner, so check how close your own hand is to going out.',
       );
-    if (
-      other &&
-      other.m[0] &&
-      best.turns < other.turns &&
-      planFor(s, best).length < planFor(s, other).length
-    )
+    if (other && other.m[0] && planFor(s, best).length < planFor(s, other).length)
       tips.push(
         'The planner sees ' +
           planFor(s, best).length +
@@ -1365,8 +1419,12 @@ function explain({ s, best, move, gap, ranked }) {
           planFor(s, other).length +
           ' after the alternative, assuming you keep the lead.',
       );
-    else if (other && best.singles < other.singles)
-      tips.push('The suggested grouping leaves fewer loose singles to get rid of.');
+    else if (
+      other &&
+      planFor(s, best).filter((m) => m[0] === 1).length <
+        planFor(s, other).filter((m) => m[0] === 1).length
+    )
+      tips.push('The coach’s example grouping leaves fewer singles than the other example.');
     if (!tips.length && b[2].includes(s.level * 4 + 1) && b[0] > 1)
       tips.push(
         'Using your wild here completes a ' +
@@ -1402,12 +1460,37 @@ function explain({ s, best, move, gap, ranked }) {
   if (gap > 0 && gap < 0.1) tips.unshift('Close call. The model gives these plays similar scores.');
   return tips.slice(0, 2).join(' ');
 }
-function choose(m) {
-  if (!mine() || view !== 'table') return;
+let checking = false;
+function choose(m, background = false) {
+  if (checking || !mine() || view !== 'table') return;
   close();
   clearTimeout(timer);
+  const elapsed = Math.max(0, Date.now() - turnStart);
   const pick = table.s.phase <= 1 && (series || table.options().length > 1);
   const report = pick ? analyze(table, m, !!series || pref.coach) : null;
+  if (report && report.s.phase && needsReview(report.gap)) {
+    const args = [report.s, table.trace.slice(), report.best.m, m, table.game];
+    if (background) {
+      const state = table.s,
+        read = $('read');
+      checking = true;
+      app.inert = true;
+      if (read) read.textContent = 'Checking your play on 32 deals…';
+      return GD.checkPlay(...args)
+        .then((check) => {
+          if (view === 'table' && table.s === state) commitMove(m, report, elapsed, check);
+        })
+        .finally(() => {
+          checking = false;
+          app.inert = false;
+          if (view === 'table' && table.s === state) updateHand();
+        });
+    }
+    return commitMove(m, report, elapsed, GD.comparePlay(...args));
+  }
+  return commitMove(m, report, elapsed);
+}
+function commitMove(m, report, elapsed, check) {
   const note = report && {
     at: table.log.length,
     m,
@@ -1415,8 +1498,9 @@ function choose(m) {
     policy: 43,
     solver: 54,
     search: m[0] === 11 ? 'return' : table.decision().stage,
-    gap: Math.round(report.gap * 10000) / 10000,
-    ms: Math.max(0, Date.now() - turnStart),
+    ...(check && { check: { ...check, policyGap: +report.gap.toFixed(4) } }),
+    gap: check?.close ? 0 : Math.round(report.gap * 10000) / 10000,
+    ms: elapsed,
     hint: hinted,
     retry: attempt.retryAt === table.log.length,
     tag:
@@ -1492,7 +1576,9 @@ function debugReport(f) {
     hand: s.hand.map(cardName).join(' '),
     position: s,
     trace: f.trace.map(({ t, p, m }) => [t, p, m]),
-    grade: rating(note.gap),
+    grade: noteRating(note),
+    forecastVersion: 2,
+    comparison: note.check || null,
     recordedGap: note.gap,
     recordedPick: note.b,
     hint: !!note.hint,
@@ -1577,7 +1663,7 @@ function showFeedback() {
     : `<div class="row coachButtons">${series ? btn('fork', 'Play it out', 'secondary') : canUndo(f) ? btn('undoMove', ic('undo') + 'Undo', 'secondary', 'aria-label="Undo my move"') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
- <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
+ <div class="box stack"><div class="row">${scoreLabel(n.gap, n.check)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
  <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
  <p>${!s.phase ? receivedText(s) + ' ' : ''}${explain(f)}</p></div>
  <div><small>${s.phase ? 'Tap a play' : 'Tap a return'} to compare forecasts.</small>
@@ -1664,7 +1750,12 @@ function finishHand() {
     remember(rec);
     if (table.game && s.phase === 2) {
       table.next();
-      write('full', { ...table.save(), round: table.s.round, level: table.s.level, showGift: true });
+      write('full', {
+        ...table.save(),
+        round: table.s.round,
+        level: table.s.level,
+        showGift: true,
+      });
     } else write(booking(), null);
   }
   fx('end');
@@ -1703,7 +1794,7 @@ function summary(rec, live = false) {
  <h1>${title}</h1>
  ${rec.key ? '' : `<div class="box stack"><div class="row"><b class="gold">${win ? '+' : ''}${gain} team levels</b><b>${accuracy(ns.filter(unassisted))} accuracy</b></div><div class="order">${order.map((p, i) => `<div><small>${rec.out.length === 2 && i >= 2 ? 'Tied' : orderTitles[i]}</small><strong class="${rel(p, m) % 2 ? '' : 'gold'}">${who(p, m)}</strong></div>`).join('')}</div>${full ? `<div class="line"><p>Us · ${ranks[levels[0]]} &nbsp; Them · ${ranks[levels[1]]}</p>${rec.reset ? '<p>Three missed attempts at Ace. Level reset to 2.</p>' : ''}</div>` : ''}</div>`}
  ${rec.practice ? btn('returnBranch', 'Return to decision', 'primary') : ''}${!rec.key ? btn('replay', ic('history') + 'Replay hand', 'secondary') : ''}${again ? btn(again, again === 'nextHand' ? 'Next hand' : 'Deal again', 'primary') : ''}
- <section class="box"><h3>Decision review</h3>${ns.map((n, i) => row('review:' + i, '', desc(n.m, rec.lv), 'Decision ' + (i + 1) + ' · ' + topics[n.tag][0] + (n.hint ? ' · Hint' : n.retry ? ' · Retry' : ''), scoreLabel(n.gap))).join('') || '<p>No graded decisions this hand.</p>'}</section>
+ <section class="box"><h3>Decision review</h3>${ns.map((n, i) => row('review:' + i, '', desc(n.m, rec.lv), 'Decision ' + (i + 1) + ' · ' + topics[n.tag][0] + (n.hint ? ' · Hint' : n.retry ? ' · Retry' : ''), scoreLabel(n.gap, n.check))).join('') || '<p>No graded decisions this hand.</p>'}</section>
  ${btn(live ? 'tab:play' : 'tab:history', live ? 'Back to Play' : 'Back to History', 'secondary')}</main>`;
   window.scrollTo(0, 0);
 }
@@ -1846,7 +1937,7 @@ function finishSeries() {
  <h1>${duel ? sum(ns.map((n) => points(n.gap))) + ' / 1,000' : accuracy(ns) + ' accuracy'}</h1>
  <p>${ns.filter((n) => n.gap < 0.1).length} of ${ns.length} choices rated Best or Excellent.${peer ? ' Friend’s total · ' + sum(peer) : ''}</p>
  ${duel ? `<div class="box stack"><p>Send your result to compare scores on each position.</p><input class="field" id="shareText" readonly value="${esc(challengeStr(duel, done))}">${btn('copy', 'Copy result', 'secondary') + btn('challenge', 'Enter a friend’s result', 'thin')}</div>` : ''}
- <div class="box">${ns.map((n, i) => row('summary:' + done[i].id, '', topics[n.tag][0], desc(n.m, done[i].lv), peer ? points(n.gap) + ' vs ' + peer[i] : scoreLabel(n.gap))).join('')}</div>
+ <div class="box">${ns.map((n, i) => row('summary:' + done[i].id, '', topics[n.tag][0], desc(n.m, done[i].lv), peer ? points(n.gap) + ' vs ' + peer[i] : scoreLabel(n.gap, n.check))).join('')}</div>
  ${btn('drill:mixed', 'More puzzles', 'primary') + btn('tab:play', 'Done', 'secondary')}</main>`;
   window.scrollTo(0, 0);
 }
@@ -2184,10 +2275,16 @@ function leave() {
   toast('Progress saved');
 }
 async function dispatch(action) {
+  if (checking) return;
   const [a, v] = action.split(':');
   // An early tap should reuse the worker's result, not run the same rollouts
   // a second time on the UI thread. Discard taps on a superseded hand or selection.
-  if (view === 'table' && mine() && ['hint', 'play', 'use'].includes(a) && table.s.phase === 1) {
+  if (
+    view === 'table' &&
+    mine() &&
+    ['hint', 'play', 'pass', 'use'].includes(a) &&
+    table.s.phase === 1
+  ) {
     const state = table.s,
       selection = $('read')?.firstElementChild,
       label = selection?.textContent,
@@ -2354,7 +2451,7 @@ async function dispatch(action) {
     case 'pick': {
       let m = movesPanel.items[v];
       close();
-      if (!m[0]) choose(m);
+      if (!m[0]) await choose(m, true);
       else {
         selectMove(m);
         chosen = null;
@@ -2363,17 +2460,17 @@ async function dispatch(action) {
       break;
     }
     case 'use':
-      choose(movesPanel.items[v]);
+      await choose(movesPanel.items[v], true);
       break;
     case 'play': {
       if (!mine()) break;
       let opts = table.options(picked());
       if (opts.length > 1) movesPanel(opts, true);
-      else if (opts.length) choose(opts[0]);
+      else if (opts.length) await choose(opts[0], true);
       break;
     }
     case 'pass':
-      if (mine() && table.s.last) choose([0, 0, []]);
+      if (mine() && table.s.last) await choose([0, 0, []], true);
       break;
     case 'lastMove':
       reviewLastMove();
@@ -2590,7 +2687,11 @@ document.addEventListener('pointerdown', (e) => {
   const b = e.target.closest('[data-i]');
   if (!b || e.button !== 0 || view !== 'table' || !mine()) return;
   e.preventDefault();
-  drag = { id: e.pointerId, seen: new Set([+b.dataset.i]), adding: !selected.includes(+b.dataset.i) };
+  drag = {
+    id: e.pointerId,
+    seen: new Set([+b.dataset.i]),
+    adding: !selected.includes(+b.dataset.i),
+  };
   changeCard(+b.dataset.i);
 });
 document.addEventListener('pointermove', (e) => {
@@ -2602,7 +2703,8 @@ document.addEventListener('pointermove', (e) => {
     drag.seen.add(i);
   }
 });
-for (let name of ['pointerup', 'pointercancel']) document.addEventListener(name, () => (drag = null));
+for (let name of ['pointerup', 'pointercancel'])
+  document.addEventListener(name, () => (drag = null));
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-act]');
   if (!b || b.disabled || (b.hasAttribute('data-i') && e.detail)) return;
@@ -2614,7 +2716,14 @@ document.addEventListener('click', (e) => {
   });
 });
 document.addEventListener('keydown', (e) => {
-  if (sheet.open || !['table', 'lookback'].includes(view) || e.altKey || e.metaKey || e.ctrlKey)
+  if (
+    checking ||
+    sheet.open ||
+    !['table', 'lookback'].includes(view) ||
+    e.altKey ||
+    e.metaKey ||
+    e.ctrlKey
+  )
     return;
   if (e.key === 'Escape' && view === 'lookback') {
     e.preventDefault();
@@ -2875,7 +2984,13 @@ function startMemory() {
   const list = plays.slice(rand(Math.max(1, plays.length - 10)), undefined).slice(0, 10);
   const ranksSeen = list.flatMap((e) => e.m[2].map(rk)),
     rank = mixed([...new Set(ranksSeen)], 1)[0];
-  memory = { list, rank, level: g.s.level, i: -1, count: ranksSeen.filter((v) => v === rank).length };
+  memory = {
+    list,
+    rank,
+    level: g.s.level,
+    i: -1,
+    count: ranksSeen.filter((v) => v === rank).length,
+  };
   view = 'count';
   countFrame();
 }
