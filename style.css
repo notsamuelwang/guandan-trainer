@@ -542,7 +542,7 @@ dialog .round {
   width: 35px;
   height: 35px;
 }
-dialog .row:first-child {
+dialog > .row:first-child {
   margin-bottom: 15px;
 }
 dialog input,
@@ -1005,9 +1005,18 @@ details p {
 .card.red {
   color: #c1262a;
 }
-.card.joker b:after {
-  content: 'J';
-  font-size: 0.7em;
+.card.joker:not(.red) {
+  color: #121619;
+}
+.jokerWord {
+  display: block;
+  flex: none;
+  width: 94%;
+  height: 94%;
+  font:
+    800 16px Georgia,
+    serif;
+  pointer-events: none;
 }
 .mini {
   display: inline-flex;
@@ -1572,7 +1581,17 @@ meter::-moz-meter-bar {
   font-size: 0.91em;
 }
 .pile .card.joker {
-  font-size: min(49cqw, calc(var(--row) * 0.75), 21px);
+  padding: 2px 0;
+  align-items: flex-start;
+  overflow: hidden;
+}
+.pile .jokerWord {
+  height: 100%;
+}
+/* A second copy covers the bottom of the first, leaving J and O visible. */
+.pile > .joker:not(:last-child) .jokerWord,
+.pile > button:not(:last-child) .jokerWord {
+  height: 250%;
 }
 .pile > .card:last-child > span::after,
 .pile > button:last-child > .card > span::after {
@@ -1607,6 +1626,84 @@ meter::-moz-meter-bar {
 .shape .orderButton {
   font-size: 13px;
 }
+/* This label records a transfer, even after the card has been played. */
+.recipient {
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+  gap: 4px;
+  position: relative;
+  vertical-align: middle;
+  font: inherit;
+  text-shadow: inherit;
+  white-space: nowrap;
+}
+.recipient::after {
+  content: '';
+  position: absolute;
+  inset: -8px -2px;
+}
+.tributeMark {
+  display: inline-grid;
+  place-items: center;
+  min-width: 23px;
+  height: 18px;
+  padding: 0 2px;
+  background: linear-gradient(#fffdf5, #f5ebcf);
+  box-shadow: 0 1px 2px #001e1b80;
+  border-radius: 4px;
+  color: #121619;
+  text-shadow: none;
+  font:
+    700 13px/1 Georgia,
+    serif;
+}
+.tributeMark.red {
+  color: #bc2027;
+}
+.tributeMark.word {
+  font-size: 10px;
+  letter-spacing: -0.5px;
+}
+.transfer {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  font-weight: 700;
+}
+.transfer > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.transfer small {
+  display: block;
+  font-weight: 500;
+}
+.handBar strong {
+  white-space: nowrap;
+}
+@container (width < 395px) {
+  .seat1 .recipient,
+  .seat3 .recipient {
+    font-size: clamp(11px, 3.5cqw, 13px);
+    gap: 2px;
+  }
+  .seat1 .tributeMark.word,
+  .seat3 .tributeMark.word {
+    font-size: clamp(8px, 2.65cqw, 10px);
+  }
+}
+@media (max-width: 414px) {
+  .handBar:has(.recipient) .thin {
+    padding-inline: 3px;
+    gap: 3px;
+  }
+}
+@media (max-width: 370px) {
+  .handBar:has(.recipient) .thin .icon {
+    display: none;
+  }
+}
 /* Each seat keeps its own most recent action in the trick. */
 .felt {
   container-type: size;
@@ -1625,7 +1722,8 @@ meter::-moz-meter-bar {
   margin: 0;
   height: 48px;
 }
-.felt .seat2 .backs {
+.felt .seat2 .backs,
+.felt .seat2:not(:has(small)) strong {
   grid-row: 1 / span 2;
 }
 .felt .seat {
@@ -1780,13 +1878,56 @@ meter::-moz-meter-bar {
 .evStats div + div {
   border-left: 1px solid var(--stroke);
 }
-.evDetail summary {
-  color: var(--mild);
-  font-size: 13px;
+.returnGrid {
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
 }
-.evDetail p {
-  font-size: 14px;
-  margin: 8px 0;
+.returnGrid > p {
+  padding: 18px;
+}
+.returnRow {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr 1fr 1fr 1fr;
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 6px;
+  border-radius: 0;
+}
+.returnRow:first-child {
+  padding-block: 9px;
+  font-size: 13px;
+  color: var(--mild);
+  font-weight: 600;
+  background: #0c3431;
+  border-radius: 14px 14px 0 0;
+  position: sticky;
+  z-index: 1;
+  top: -22px;
+}
+button.returnRow {
+  border-top: 1px solid var(--stroke);
+}
+.returnRow:last-child {
+  border-radius: 0 0 14px 14px;
+}
+.returnRow .mini {
+  --cw: 25px;
+  padding: 1px;
+}
+.returnRow .mini .card,
+.returnRow .mini .card > span {
+  font-size: 15px;
+}
+.returnRow > b {
+  color: var(--gold);
+}
+.returnRow[aria-pressed='true'],
+button.returnRow:hover {
+  background: #ffdd9321;
 }
 .outcomes {
   grid-template-columns: repeat(6, 1fr);
@@ -2514,6 +2655,9 @@ dialog .switch button {
 .change b {
   color: var(--gold);
 }
+.forecast .change:last-child {
+  padding-bottom: 8px;
+}
 .forecast .change {
   margin: 0 9px;
   padding: 6px 0 2px;
@@ -2523,15 +2667,6 @@ dialog .switch button {
 }
 .forecast .change:first-of-type {
   border-top: 1px solid var(--stroke);
-}
-.forecast .evDetail {
-  padding: 8px 10px;
-}
-.forecast .evDetail summary {
-  padding: 0;
-}
-.forecast .evDetail p {
-  font-size: 13px;
 }
 .after .rankPiles {
   --foot: clamp(42px, 12vw, 58px);

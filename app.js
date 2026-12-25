@@ -218,7 +218,7 @@ function help() {
         ],
         [
           'Ranks and wildcards',
-          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. The orange 配 marks a wild.',
+          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. The orange 配 marks a wild. The big joker has red lettering and the small joker has black lettering.',
         ],
         [
           'Card combinations',
@@ -242,7 +242,7 @@ function help() {
         ],
         [
           'Tribute',
-          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Gifts are automatic. Pick a non-wild return of 10 or lower when prompted.',
+          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Pick a non-wild return of 10 or lower when prompted. The card beside a name shows the tribute received at the start of the hand. Tap it to see the exchange. With Coach on, select a legal return to preview its EV or tap Compare return EV to see all choices.',
         ],
         [
           'Reading the coach',
@@ -314,12 +314,18 @@ function desc(m, level = table?.s.level) {
     ranks[v === 13 ? level : v > 13 ? v - 1 : v]
   );
 }
+const redCard = (c) => c === 53 || (c < 52 && c % 2 === 1);
+// Keep upright lettering proportional on both stacked and miniature cards.
+const jokerWord =
+  '<svg class="jokerWord" aria-hidden="true" viewBox="0 0 18 72"><text x="9 9 9 9 9" y="13 27 41 55 69" text-anchor="middle" fill="currentColor">JOKER</text></svg>';
 function face(c, lv, i) {
-  const red = c === 53 || (c < 52 && c % 2),
+  const red = redCard(c),
     wild = c === lv * 4 + 1,
     j = c >= 52;
   const cls = 'card' + (red ? ' red' : '') + (wild ? ' wild' : '') + (j ? ' joker' : '');
-  const v = `<b>${j ? (c === 52 ? 'S' : 'B') : ranks[rk(c)]}</b><span style="--pip:'${j ? '✦' : suits[c % 4]}'">${j ? '✦' : suits[c % 4]}</span>${wild ? '<i aria-hidden="true">配</i>' : ''}`;
+  const v = j
+    ? jokerWord
+    : `<b>${ranks[rk(c)]}</b><span style="--pip:'${suits[c % 4]}'">${suits[c % 4]}</span>${wild ? '<i aria-hidden="true">配</i>' : ''}`;
   return i == null
     ? `<span class="${cls}" aria-label="${cardName(c)}${wild ? ' wild' : ''}">${v}</span>`
     : btn(
@@ -469,19 +475,41 @@ function run() {
     );
   }
 }
-function showTribute() {
-  const s = current();
+function showTribute(reviewing = false) {
+  // During rewind only show exchanges that have happened in this frame.
+  const s = view === 'lookback' ? lookback.frames[lookback.pos].s : current();
   const list = s.tribute
     .map(
       ([a, b, c, ret]) =>
-        `<div class="row">${who(a)} ${mini([c], s.level)} ${ic('arrow')} ${who(b)}</div>`,
+        `<div class="row transfer"><span>${who(a)} <small>${ret ? 'returned' : 'gave'}</small></span>${mini([c], s.level)}<span>${ic('arrow')} ${who(b)}</span></div>`,
     )
     .join('');
+  const hint =
+    s.phase === 0
+      ? '<p class="muted">Each recipient returns a non-wild card of 10 or lower.</p>'
+      : '';
+  const message = s.anti ? '<p>Tribute cancelled by the two big jokers.</p>' : list + hint;
   modal(
     'Hand ' + s.round + ' · Tribute',
-    `<div class="stack">${s.anti ? '<p>Tribute cancelled by the two big jokers.</p>' : list + '<p class="muted">The recipients return a non-wild card of 10 or lower.</p>'}${btn('acceptGift', 'Continue', 'primary')}</div>`,
-    'gift',
+    `<div class="stack">${message}${reviewing ? btn('close', 'Done', 'primary') : btn('acceptGift', 'Continue', 'primary')}</div>`,
+    reviewing ? 'tributeReview' : 'gift',
   );
+}
+function seatName(s, p) {
+  const gift = s.tribute.find(([, to, , returned]) => to === p && !returned);
+  if (!gift) return who(p);
+  const [from, , c] = gift;
+  const label = `${who(p)} received ${cardName(c)} from ${who(from)} as tribute`;
+  const mark = `<span class="tributeMark${redCard(c) ? ' red' : ''}${c >= 52 ? ' word' : ''}">${c >= 52 ? 'JOKER' : cardName(c)}</span>`;
+  return btn(
+    'tribute',
+    who(p) + mark,
+    'recipient',
+    `aria-label="${label}. View exchange" title="${label}"`,
+  );
+}
+function mySeat(s) {
+  return `<strong>${seatName(s, me)} <small>· ${s.hand.length}</small></strong>`;
 }
 function seat(s, offset, actor = s.cur) {
   const p = (me + offset) % 4,
@@ -490,7 +518,7 @@ function seat(s, offset, actor = s.cur) {
     n = s.counts[p];
   return `<div class="seat seat${offset} ${active ? 'active' : ''} ${offset === 2 ? 'ally' : ''}">
     <div class="backs"><i></i><i></i><i></i>${n <= 10 ? '<b>' + (n || '✓') + '</b>' : ''}</div>
-    <strong>${who(p)}</strong>${out >= 0 ? '<small>' + orderTitles[out] + ' out</small>' : ''}</div>`;
+    <strong>${seatName(s, p)}</strong>${out >= 0 ? '<small>' + orderTitles[out] + ' out</small>' : ''}</div>`;
 }
 function trickView(s, status, own, trace = table.trace, actor, returned) {
   const t = trace.at(-1)?.t;
@@ -542,20 +570,11 @@ function handValue(g) {
   if (!values.has(g.s)) values.set(g.s, GD.estimate(g.view(g.s.cur), g.trace));
   return values.get(g.s);
 }
-function evGuide(value, label) {
-  return `<details class="evDetail"><summary>How is EV calculated?</summary>
-    <p>Win the hand and your team gains 1, 2 or 3 levels. Lose it and your opponents gain those levels. EV is your team’s average net gain, weighting each result by its estimated chance.</p>
-    <p><b>${esc(label)}</b></p>
-    <div class="outcomes">${value.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>
-    <p>Team win includes all three positive results. A 1–2 finish means you and your partner finish first and second, worth +3. Percentages are rounded.</p>
-    <p>${value.late ? 'The bots played out' : 'The forecast model evaluated'} ${value.n} possible deals based on your cards and public play. The coach grades moves with a separate model, so a higher forecast may disagree with its pick.</p>
-  </details>`;
-}
 function valueDetails(v) {
   return `<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
     <div><small>Team win</small><strong>${chance(v.win)}</strong></div>
     <div><small>1–2 finish</small><strong>${chance(v.sweep)}</strong></div></div>
-    ${evGuide(v, 'Before you play')}`;
+    <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>`;
 }
 // Use the values as displayed, so the difference always agrees to the cent.
 const evDiff = (after, before) =>
@@ -580,7 +599,7 @@ function compareValues(f, compare) {
     </table>
     <div class="row change"><span>EV change from before</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>
     ${selected !== best ? `<div class="row change"><span>EV vs coach pick</span><b>${evDiff(prediction.ev, reference.ev)} levels</b></div>` : ''}
-    ${evGuide(prediction, 'After ' + name(selected))}</div>`;
+    </div>`;
 }
 function planFor(s, choice) {
   if (choice.groups) return choice.groups;
@@ -672,7 +691,7 @@ function seekMove(pos) {
     <div class="felt"><div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>
     ${trickView(s, caption, false, trace, p, tribute ? m : null)}</div>
     <div class="trail">${historyControls(pos)}${back}</div>
-    <div class="handBar row"><strong>You <small>· ${s.hand.length}</small></strong>
+    <div class="handBar row">${mySeat(s)}
     <input id="seekMove" aria-label="Review move" type="range" min="0" max="${n}" value="${pos}"></div>
     ${handView(s, 'replay')}
     <div class="moveNeighbors">${nearby}</div>
@@ -689,12 +708,68 @@ function returnLive() {
   run();
 }
 
+// Reuse the same return previews across changes of card, sort order and history.
+const returnValues = new WeakMap();
+function returnValue(m) {
+  if (!returnValues.has(table.s)) returnValues.set(table.s, new Map());
+  const cache = returnValues.get(table.s),
+    c = m[2][0];
+  if (!cache.has(c)) cache.set(c, GD.estimate(current(), [], m));
+  return cache.get(c);
+}
+const estimateText = (v) => `EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`;
+function returnPanel() {
+  const state = table.s;
+  const moves = table.options();
+  const selectedCard = picked()[0];
+  const pending =
+    state.tribute.filter((t) => !t[3]).length - state.tribute.filter((t) => t[3]).length;
+  modal(
+    'Compare returns',
+    `<div class="stack">
+    <p class="small">Estimated team results after returning a card to ${who(state.pending)}. ${pending > 1 ? 'Your partner’s return is simulated. ' : ''}Tap a row to select a card.</p>
+    <div class="returnGrid" id="returnList" aria-live="polite"><p class="muted">Comparing returns…</p></div>
+    <small>These are estimates from 32 possible deals. Small differences can be noise. Hint uses the usual low-card rule.</small></div>`,
+    'returnEV',
+  );
+  const list = $('returnList'),
+    results = [];
+  // Yield between groups of cards so the dialog is responsive on phones.
+  function fill() {
+    if (!list.isConnected || !sheet.open || table.s !== state) return;
+    const start = performance.now();
+    while (results.length < moves.length) {
+      const m = moves[results.length];
+      results.push({ m, v: returnValue(m) });
+      if (performance.now() - start >= 12 && results.length < moves.length)
+        return requestAnimationFrame(fill);
+    }
+    results.sort((a, b) => b.v.ev - a.v.ev);
+    movesPanel.items = results.map((r) => r.m);
+    list.innerHTML =
+      `<div class="returnRow"><span>Card</span><span>EV</span><span>Win</span><span>1–2</span></div>` +
+      results
+        .map(({ m, v }, i) =>
+          btn(
+            'pick:' + i,
+            `${mini(m[2], state.level)}<b>${evNum(v.ev)}</b><span>${chance(v.win)}</span><span>${chance(v.sweep)}</span>`,
+            'returnRow',
+            `aria-pressed="${m[2][0] === selectedCard}"`,
+          ),
+        )
+        .join('');
+  }
+  requestAnimationFrame(fill);
+}
 function tableBar(s, own, canHint) {
   const v = own && pref.coach && canHint && s.phase === 1 && !series ? handValue(table) : null;
   const current = table.trace.at(-1);
-  const line = v
-    ? btn('ev', `EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`, 'estimate')
-    : `<span>${current ? who(current.p) + ' · ' + desc(current.m, s.level) : s.phase ? 'Opening trick' : 'Tribute'}</span>`;
+  const line =
+    own && pref.coach && s.phase === 0
+      ? btn('returnEV', '', 'estimate', 'id="returnEV" aria-live="polite"')
+      : v
+        ? btn('ev', estimateText(v), 'estimate')
+        : `<span>${current ? who(current.p) + ' · ' + desc(current.m, s.level) : s.phase ? 'Opening trick' : 'Tribute'}</span>`;
   return `<div class="trail">${historyControls()}${line}</div>`;
 }
 function board() {
@@ -737,7 +812,7 @@ function board() {
  ${trickView(s, status, own)}${moveBadge()}
  </div>
  ${tableBar(s, own, canHint)}
- <div class="handBar row"><strong>You <small>· ${s.hand.length}</small></strong><div class="flex">
+ <div class="handBar row">${mySeat(s)}<div class="flex">
  ${sortControl()}
  ${canHint ? btn('hint', ic('bulb') + 'Hint', 'thin', own ? '' : 'disabled') : ''}${btn('options', ic('layers') + 'Moves', 'thin', own ? '' : 'disabled')}</div></div>
  ${handView(s)}
@@ -758,6 +833,15 @@ function updateHand() {
     b.disabled = !mineNow;
   });
   $('play').disabled = !mineNow || !opts.length;
+  const preview = $('returnEV');
+  if (preview) {
+    preview.innerHTML = opts.length
+      ? estimateText(returnValue(opts[0]))
+      : 'Compare return EV ' + ic('info');
+    preview.title = opts.length
+      ? 'Estimated result after returning ' + desc(opts[0])
+      : 'Compare all legal returns';
+  }
   const s = table.s;
   const base =
     s.phase === 0
@@ -774,7 +858,9 @@ function updateHand() {
       : !cs.length
         ? base
         : !opts.length
-          ? 'Select a legal combination'
+          ? s.phase === 0
+            ? 'Choose a legal return'
+            : 'Select a legal combination'
           : opts.length > 1
             ? 'Choose a pattern on play'
             : desc(opts[0]);
@@ -980,6 +1066,40 @@ function analyze(g, m, coaching = true) {
     trace: coaching ? g.trace.slice() : [],
   };
 }
+function wildFlush(s, best, move) {
+  const wild = s.level * 4 + 1;
+  const suit = best[2].find((c) => c !== wild) % 4;
+  const natural = best[2].filter((c) => c !== wild);
+  const missing = Array.from({ length: 5 }, (_, i) => ((best[1] + 12 + i) % 13) * 4 + suit).filter(
+    (c) => !natural.includes(c),
+  );
+  const names = missing.map(cardName).join(' and ');
+  const fill =
+    missing.length === 2
+      ? `Both ${cardName(wild)} cards fill the ${names} slots.`
+      : missing[0] === wild
+        ? `${cardName(wild)} plays at its own rank.`
+        : `${cardName(wild)} stands in for ${names}.`;
+  const left = s.hand.slice();
+  for (const c of move[2]) left.splice(left.indexOf(c), 1);
+  const preserved = best[2].every((c) => {
+    const i = left.indexOf(c);
+    if (i < 0) return false;
+    left.splice(i, 1);
+    return true;
+  });
+  const effect =
+    s.last && s.last[0] < 8
+      ? 'This straight flush takes the lead and can only be beaten by a higher straight flush, six or more of a kind, or all four jokers.'
+      : 'The straight flush sheds five cards and beats any four- or five-card bomb.';
+  const keep =
+    preserved && !same(move, best)
+      ? move[0]
+        ? ' Your play keeps this straight flush available.'
+        : ' Passing keeps this straight flush available.'
+      : '';
+  return fill + ' ' + effect + keep;
+}
 // Use observable facts and layout features for coaching. Scores are relative to this choice set.
 function explain({ s, best, move, gap, ranked }) {
   const b = best.m,
@@ -988,6 +1108,7 @@ function explain({ s, best, move, gap, ranked }) {
   const tips = [];
   if (b[2].length === s.hand.length)
     return 'This play empties your hand immediately. Your finishing place is locked in even if another player beats it.';
+  if (b[0] === 9 && b[2].includes(s.level * 4 + 1)) return wildFlush(s, b, move.m);
   if (other?.f[31] && !best.f[31] && b[0] !== 9)
     tips.push('This line preserves a possible straight flush. The alternative breaks it up.');
   if (other?.f[16] && !best.f[16] && tips.length === 0)
@@ -1147,14 +1268,14 @@ function showFeedback() {
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}</header>
  <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
- <p>${explain(f)}</p>
- <div><small>Tap a play to see its forecast and remaining cards.</small>
+ <div><small>${s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</small>
+ <p>${explain(f)}</p></div>
+ <div><small>Tap a play to compare forecasts.</small>
  ${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
  ${compareValues(f, compare)}
  <div class="line after">${remainder(s, r)}</div>
  ${alt.length ? `<details id="alternates" ${f.expand ? 'open' : ''}><summary>More choices</summary>${alt.map((x, i) => block(x, 'Option ' + (i + 1))).join('')}</details>` : ''}
- </div>${slot}
- <p class="small txt">${s.last ? 'On the table · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</p></main>`;
+ </div>${slot}</main>`;
 }
 function nextDecision() {
   if (feedback?.pausedAt) {
@@ -1779,6 +1900,9 @@ async function dispatch(action) {
     case 'leave':
       leave();
       break;
+    case 'tribute':
+      showTribute(true);
+      break;
     case 'acceptGift':
       dismiss();
       break;
@@ -1791,6 +1915,9 @@ async function dispatch(action) {
       if (view === 'replay') replayAt(replayAt.pos);
       else if (view === 'organize') renderPlan();
       else board();
+      break;
+    case 'returnEV':
+      if (view === 'table' && mine() && table.s.phase === 0 && pref.coach) returnPanel();
       break;
     case 'ev':
       if (view === 'table' && mine() && table.s.phase === 1 && !series)
@@ -1831,7 +1958,8 @@ async function dispatch(action) {
       updateHand();
       break;
     case 'options':
-      if (mine()) movesPanel(table.options());
+      if (mine() && table.s.phase === 0 && pref.coach) returnPanel();
+      else if (mine()) movesPanel(table.options());
       break;
     case 'pick': {
       let m = movesPanel.items[v];
@@ -2043,7 +2171,8 @@ async function dispatch(action) {
 }
 function changeCard(i) {
   chosen = null;
-  selected = selected.includes(i) ? selected.filter((c) => c !== i) : selected.concat(i);
+  if (table.s.phase === 0) selected = selected.includes(i) ? [] : [i];
+  else selected = selected.includes(i) ? selected.filter((c) => c !== i) : selected.concat(i);
   updateHand();
   fx();
 }
@@ -2170,7 +2299,7 @@ function replayAt(pos) {
  <div class="felt"><div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>
  ${trickView(s, caption, false)}</div>
  <input id="scrub" type="range" aria-label="Replay turn" min="0" max="${len}" value="${pos}">
- <div class="row handBar"><strong>You · ${s.hand.length}</strong>${sortControl()}${n >= 0 ? btn('replayNote:' + n, ic('eye') + 'Review choice', 'thin') : '<small>Recorded hand</small>'}</div>
+ <div class="row handBar">${mySeat(s)}${sortControl()}${n >= 0 ? btn('replayNote:' + n, ic('eye') + 'Review choice', 'thin') : '<small>Recorded hand</small>'}</div>
  ${handView(s, 'replay')}
  <div class="read">${done ? 'Final result' : step[0] === 11 ? 'Return tribute' : (s.cur === me ? 'You' : who(s.cur)) + ' · ' + desc(step, s.level)}</div>
  <div class="split">${btn('step:-1', ic('back') + 'Previous', 'secondary', pos ? '' : 'disabled') + btn(done ? 'backReview' : 'step:1', done ? 'Done' : 'Next turn' + ic('next'), 'primary')}</div></main>`;

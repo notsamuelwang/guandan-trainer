@@ -170,6 +170,7 @@ const GD = (() => {
       for (let k = 0; k < n; k++) pool.push(c);
     });
     if (pool.length !== seats.length) throw Error('Inconsistent public card counts');
+    if (s.phase === 0) return tributeSampler(s, known, seats, pool, random);
     return () => {
       const hands = known.map((h) => h.slice());
       for (let i = pool.length - 1; i >= 0; --i) {
@@ -178,6 +179,66 @@ const GD = (() => {
         hands[seats[i]][pool[i]]++;
       }
       return hands;
+    };
+  }
+  // At the return, a payer cannot still hold a stronger natural card than
+  // the one they gave. The rules engine breaks equal ranks by lowest card ID.
+  const strength = (c, lv) => (c >= 52 ? rk(c) + 1 : rk(c) === lv ? 13 : rk(c));
+  function tributeSampler(s, known, seats, pool, random) {
+    const priority = (c) => (c === 4 * s.level + 1 ? -Infinity : strength(c, s.level) * 64 - c);
+    const limit = Array(4).fill(Infinity);
+    for (const [from, , card, returned] of s.tribute) {
+      // If both big jokers were on the paying side, tribute would be cancelled.
+      if (!returned) limit[from] = priority(card) - Number(card === 53);
+    }
+    // Known transfers are already fixed. Fill the most restricted seats
+    // first, drawing without replacement from the eligible prefix.
+    seats.sort((a, b) => limit[a] - limit[b]);
+    pool.sort((a, b) => priority(a) - priority(b));
+    const end = limit.map((cap) => pool.filter((c) => priority(c) <= cap).length);
+    return () => {
+      const hands = known.map((h) => h.slice()),
+        cards = pool.slice();
+      seats.forEach((p, i) => {
+        if (end[p] <= i) throw Error('Inconsistent tribute');
+        const j = i + Math.floor(random() * (end[p] - i));
+        hands[p][cards[j]]++;
+        cards[j] = cards[i];
+      });
+      return hands;
+    };
+  }
+  function expandHand(counts) {
+    const hand = [];
+    counts.forEach((n, c) => {
+      for (let i = 0; i < n; i++) hand.push(c);
+    });
+    return hand;
+  }
+  function projectedReturn(counts, level) {
+    const hand = expandHand(counts);
+    const natural = hand.filter((c) => c !== 4 * level + 1);
+    const options = [...new Set(natural.filter((c) => rk(c) <= 8))].map((c) => [11, rk(c), [c]]);
+    if (!options.length) return natural.sort((a, b) => strength(a, level) - strength(b, level))[0];
+    const ranked = evaluate({ phase: 0, level, hand }, [], options).sort((a, b) => b.q - a.q);
+    return ranked[0].m[2][0];
+  }
+  // Use only the returning player's public view. The first payer leads.
+  // Project any remaining partner return using the same low-card rule as the bots.
+  function afterReturn(s, hands, card) {
+    for (const [from, to, , returned] of s.tribute) {
+      if (returned || s.tribute.some(([a, b, , r]) => r && a === to && b === from)) continue;
+      const c = to === s.cur ? card : projectedReturn(hands[to], s.level);
+      hands[to][c]--;
+      hands[from][c]++;
+    }
+    const cur = s.tribute[0][0];
+    return {
+      cur,
+      level: s.level,
+      hand: expandHand(hands[cur]),
+      counts: [27, 27, 27, 27],
+      last: null,
     };
   }
   function forecast(x, hands, cur) {
@@ -216,7 +277,8 @@ const GD = (() => {
     for (let i = 0; i < 6; i++) prob[i] = weights[i] / sum;
   }
   function estimate(s, trace, move = null, raw = false) {
-    if (s.phase !== 1) return null;
+    const returning = s.phase === 0 && move?.[0] === 11;
+    if (s.phase !== 1 && !returning) return null;
     const draw = sampleDeals(s, trace),
       x = observation(s, trace);
     const late = s.counts.reduce((a, b) => a + b) - (move?.[2].length || 0) < 24;
@@ -227,7 +289,11 @@ const GD = (() => {
       const hands = draw();
       let obs = x,
         actor = s.cur;
-      if (late || move) {
+      if (returning) {
+        const start = afterReturn(s, hands, move[2][0]);
+        actor = start.cur;
+        obs = observation(start, []);
+      } else if (late || move) {
         const g = simulationAt(s, trace, hands);
         if (move) g.act(move);
         if (late) while (g.s.phase === 1) g.act(g.best());
