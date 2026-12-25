@@ -214,7 +214,7 @@ function help() {
         ],
         [
           'Ranks and wildcards',
-          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. Gold marks level cards. A star marks a wild.',
+          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. The orange 配 marks a wild.',
         ],
         [
           'Card combinations',
@@ -223,6 +223,10 @@ function help() {
         [
           'Bombs',
           'From weakest to strongest, four of a kind, five of a kind, straight flush, six to ten of a kind, then all four jokers. Within a size, higher ranks win.',
+        ],
+        [
+          'Recent moves',
+          'Tap the left arrow beside History to pause on the latest move. Use the arrows or swipe the table to review plays and passes. Tap any move in the list to jump to it. Live takes you back to the same turn.',
         ],
         [
           'Sorting your cards',
@@ -309,17 +313,11 @@ function desc(m, level = table?.s.level) {
 function face(c, lv, i) {
   const red = c === 53 || (c < 52 && c % 2),
     wild = c === lv * 4 + 1,
-    j = c >= 52,
-    level = rk(c) === lv;
-  const cls =
-    'card' +
-    (red ? ' red' : '') +
-    (level ? ' level' : '') +
-    (wild ? ' wild' : '') +
-    (j ? ' joker' : '');
-  const v = `<b>${j ? (c === 52 ? 'S' : 'B') : ranks[rk(c)]}</b><span style="--pip:'${j ? '✦' : suits[c % 4]}'">${j ? '✦' : suits[c % 4]}</span>${wild ? '<i>★</i>' : ''}`;
+    j = c >= 52;
+  const cls = 'card' + (red ? ' red' : '') + (wild ? ' wild' : '') + (j ? ' joker' : '');
+  const v = `<b>${j ? (c === 52 ? 'S' : 'B') : ranks[rk(c)]}</b><span style="--pip:'${j ? '✦' : suits[c % 4]}'">${j ? '✦' : suits[c % 4]}</span>${wild ? '<i aria-hidden="true">配</i>' : ''}`;
   return i == null
-    ? `<span class="${cls}" aria-label="${cardName(c)}">${v}</span>`
+    ? `<span class="${cls}" aria-label="${cardName(c)}${wild ? ' wild' : ''}">${v}</span>`
     : btn(
         'card:' + i,
         v,
@@ -332,7 +330,11 @@ const mini = (cs, lv) =>
 function sorted(s) {
   const strength = (c) => (rk(c) === s.level ? 12.5 : rk(c));
   const sign = sortBy === 'asc' ? 1 : -1;
-  return [...s.hand].sort((a, b) => sign * (strength(a) - strength(b)) || b - a);
+  // Top to bottom: diamonds, clubs, hearts, spades. Keep the marked wild at the foot.
+  const suitOrder = (c) => (c === s.level * 4 + 1 ? 4 : 3 - (c % 4));
+  return [...s.hand].sort(
+    (a, b) => sign * (strength(a) - strength(b)) || suitOrder(a) - suitOrder(b),
+  );
 }
 function sortControl() {
   const label = sortNames[sortBy];
@@ -477,19 +479,19 @@ function showTribute() {
     'gift',
   );
 }
-function seat(s, offset) {
+function seat(s, offset, actor = s.cur) {
   const p = (me + offset) % 4,
-    active = p === s.cur && s.phase < 2,
+    active = p === actor && s.phase < 2,
     out = s.out.indexOf(p),
     n = s.counts[p];
   return `<div class="seat seat${offset} ${active ? 'active' : ''} ${offset === 2 ? 'ally' : ''}">
     <div class="backs"><i></i><i></i><i></i>${n <= 10 ? '<b>' + (n || '✓') + '</b>' : ''}</div>
     <strong>${who(p)}</strong>${out >= 0 ? '<small>' + orderTitles[out] + ' out</small>' : ''}</div>`;
 }
-function trickView(s, status, own) {
-  const t = table.trace.at(-1)?.t;
-  const past = t != null && t !== s.trick;
-  const actions = table.trace.filter((e) => e.t === t);
+function trickView(s, status, own, trace = table.trace, actor, returned) {
+  const t = trace.at(-1)?.t;
+  const past = actor == null && t != null && t !== s.trick;
+  const actions = trace.filter((e) => e.t === t);
   const latest = new Map();
   let high;
   actions.forEach(({ p, m }, i) => {
@@ -498,45 +500,198 @@ function trickView(s, status, own) {
   });
   const placed = Array.from(latest, ([p, { m, i }]) => {
     const title = 'Play ' + (i + 1) + ' · ' + who(p) + ' · ' + (m[0] ? desc(m, s.level) : 'Pass');
-    return `<div class="spot spot${rel(p, me)} ${p === high ? 'high' : ''} ${past ? 'previous' : ''}" aria-label="${title}" data-seat="${p}">
+    return `<div class="spot spot${rel(p, me)} ${p === high ? 'high' : ''} ${past ? 'previous' : ''} ${p === actor ? 'reviewed' : ''}" aria-label="${title}" data-seat="${p}">
       ${m[0] ? mini(m[2], s.level) : '<span class="passed">Pass</span>'}</div>`;
   }).join('');
-  const target = !s.phase
-    ? `<div class="onTable">Return tribute${mini(
-        s.tribute.filter((t) => t[1] === s.cur && !t[3]).map((t) => t[2]),
-        s.level,
-      )}<small>Return to ${who(s.pending)}</small></div>`
-    : !actions.length
-      ? `<div class="onTable"><div class="crest">♠</div><small>Opening trick</small></div>`
-      : placed;
+  const target = returned
+    ? `<div class="onTable">${who(actor)} returned${mini(returned[2], s.level)}</div>`
+    : !s.phase
+      ? `<div class="onTable">Return tribute${mini(
+          s.tribute.filter((t) => t[1] === s.cur && !t[3]).map((t) => t[2]),
+          s.level,
+        )}<small>Return to ${who(s.pending)}</small></div>`
+      : !actions.length
+        ? `<div class="onTable"><div class="crest">♠</div><small>Opening trick</small></div>`
+        : placed;
   const lead =
-    s.last && s.phase === 1 ? who(s.owner) + ' · ' + desc(s.last, s.level) : past ? 'Last trick' : '';
-  return `${[1, 2, 3].map((offset) => seat(s, offset)).join('')}${target}
+    actor != null
+      ? returned
+        ? 'Tribute'
+        : 'Trick ' + (t + 1)
+      : s.last && s.phase === 1
+        ? who(s.owner) + ' · ' + desc(s.last, s.level)
+        : past
+          ? 'Last trick'
+          : '';
+  return `${[1, 2, 3].map((offset) => seat(s, offset, actor)).join('')}${target}
     <div class="turn ${own ? 'yours' : ''}" aria-live="polite">${lead ? '<span>' + lead + '</span>' : ''}${status}</div>`;
 }
 const evNum = (v) => (v >= 0.005 ? '+' : v <= -0.005 ? '−' : '') + Math.abs(v).toFixed(2);
-const chance = (v) => Math.round(100 * v) + '%';
+const chance = (v) =>
+  v > 1e-6 && v < 0.005
+    ? '&lt;1%'
+    : v > 0.995 && v < 0.999999
+      ? '&gt;99%'
+      : Math.round(100 * v) + '%';
 const values = new WeakMap();
 function handValue(g) {
   if (!values.has(g.s)) values.set(g.s, GD.estimate(g.view(g.s.cur), g.trace));
   return values.get(g.s);
 }
+function evGuide(value, label) {
+  return `<details class="evDetail"><summary>How is EV calculated?</summary>
+    <p>Win the hand and your team gains 1, 2 or 3 levels. Lose it and your opponents gain those levels. EV is your team’s average net gain, weighting each result by its estimated chance.</p>
+    <p><b>${esc(label)}</b></p>
+    <div class="outcomes">${value.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>
+    <p>Team win includes all three positive results. A 1–2 finish means you and your partner finish first and second, worth +3. Percentages are rounded.</p>
+    <p>${value.late ? 'The bots played out' : 'The forecast model evaluated'} ${value.n} possible deals based on your cards and public play. The coach grades moves with a separate model, so a higher forecast may disagree with its pick.</p>
+  </details>`;
+}
 function valueDetails(v) {
   return `<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
     <div><small>Team win</small><strong>${chance(v.win)}</strong></div>
     <div><small>1–2 finish</small><strong>${chance(v.sweep)}</strong></div></div>
-    <details class="evDetail"><summary>How to read EV</summary>
-    <p>Expected net levels for your team before you play. A win earns 1 to 3 levels. A loss costs 1 to 3. A 1–2 finish means you and your partner go out first and second.</p>
-    <p>${v.late ? 'The bots played out' : 'Guandan Lab v7 evaluated'} ${v.n} possible deals using your hand and public play. The odds are estimates for this hand. Each outcome forecast uses sampled hands. The v6 move scorer ranks choices separately, so small differences can disagree.</p>
-    <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div></details>`;
+    ${evGuide(v, 'Before you play')}`;
 }
+// Use the values as displayed, so the difference always agrees to the cent.
+const evDiff = (after, before) =>
+  evNum((Math.round(after.toFixed(2) * 100) - Math.round(before.toFixed(2) * 100)) / 100);
+function compareValues(f, compare) {
+  const { s, move, selected, best, value } = f;
+  const choices = [...new Set([move, compare, selected].filter(Boolean))];
+  const line = (
+    label,
+    v,
+    active = false,
+  ) => `<tr class="${active ? 'afterEV' : ''}"><th scope="row">${label}</th>
+    <td><b>${evNum(v.ev)}</b></td><td><b>${chance(v.win)}</b></td><td><b>${chance(v.sweep)}</b></td></tr>`;
+  for (const c of choices) c.outlook ??= GD.estimate(s, f.trace, c.m);
+  const prediction = selected.outlook;
+  const reference = best.outlook;
+  const name = (c) => desc(c.m, s.level);
+  return `<div class="forecast"><table aria-label="Expected results for your team">
+    <thead><tr><th>Hand forecast</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
+    <tbody>${line('Before move', value)}
+    ${choices.map((c) => line(esc(name(c)), c.outlook, c === selected)).join('')}</tbody>
+    </table>
+    <div class="row change"><span>EV change from before</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>
+    ${selected !== best ? `<div class="row change"><span>EV vs coach pick</span><b>${evDiff(prediction.ev, reference.ev)} levels</b></div>` : ''}
+    ${evGuide(prediction, 'After ' + name(selected))}</div>`;
+}
+function planFor(s, choice) {
+  if (choice.groups) return choice.groups;
+  const cards = s.hand.slice();
+  for (const c of choice.m[2]) cards.splice(cards.indexOf(c), 1);
+  return (choice.groups = GD.groupHand(cards, s.level, choice.turns));
+}
+function remainder(s, choice) {
+  const cards = sorted(s);
+  for (const c of choice.m[2]) cards.splice(cards.indexOf(c), 1);
+  if (!cards.length) return '<b class="gold">You go out with this play.</b>';
+  const groups = planFor(s, choice);
+  const label = choice.m[0] ? 'After ' + desc(choice.m, s.level) : 'After passing';
+  return `<div class="row"><b>${esc(label)}</b><small>${cards.length} cards left</small></div>
+    ${handView({ ...s, hand: cards }, 'preview')}
+    ${
+      groups.length
+        ? `<details class="groupExample"><summary>See one way to go out in ${groups.length} ${groups.length === 1 ? 'play' : 'plays'}</summary>
+    <p class="small">Each row is a legal play if you lead. You may need more turns if another player takes the lead.</p>
+    ${groups.map((m) => `<div class="row"><small>${desc(m, s.level)}</small>${lineMove(m, s.level)}</div>`).join('')}</details>`
+        : ''
+    }`;
+}
+// Look back through the current hand without replacing or advancing the live table.
+let lookback = null;
+const handStart = () => table.log.lastIndexOf(null) + 1;
+const moveCount = () => table.log.length - handStart();
+function historyControls(pos = null) {
+  const n = moveCount();
+  const previous = btn(
+    'recent:-1',
+    ic('back'),
+    'historyStep',
+    'aria-label="Previous move" title="Previous move" ' + (!n || pos === 0 ? 'disabled' : ''),
+  );
+  const next = btn(
+    'recent:1',
+    ic('next'),
+    'historyStep',
+    'aria-label="Next move" title="Next move" ' + (pos == null || pos === n ? 'disabled' : ''),
+  );
+  const label = pos == null ? ic('history') + 'History' : pos + ' / ' + n;
+  return `<div class="historyControls" role="group" aria-label="Move history">${previous}${btn('log', label, 'historyList', 'aria-label="Open move list"')}${next}</div>`;
+}
+function timeline() {
+  const saved = table.save(),
+    base = handStart();
+  const copy = new Table({ ...saved, log: saved.log.slice(0, base) });
+  const frames = [{ s: copy.view(me), count: 0 }];
+  for (const m of saved.log.slice(base)) {
+    const p = copy.s.cur;
+    copy.act(m);
+    frames.push({ s: copy.view(me), count: copy.trace.length, p, m });
+  }
+  return { frames, started: Date.now(), pos: frames.length - 1 };
+}
+function seekMove(pos) {
+  if (!['table', 'lookback'].includes(view) || !moveCount()) return;
+  if (sheet.open) close();
+  clearTimeout(timer);
+  drag = null;
+  if (view === 'table') lookback = timeline();
+  view = 'lookback';
+  const n = moveCount();
+  pos = Math.max(0, Math.min(pos, n));
+  lookback.pos = pos;
+  const { s, p, m, count } = lookback.frames[pos];
+  const trace = table.trace.slice(0, count);
+  const tribute = m?.[0] === 11;
+  const caption = !m
+    ? 'Dealt'
+    : who(p) + (m[0] === 0 ? ' passed' : (tribute ? ' returned ' : ' · ') + desc(m, s.level));
+  const descAt = (index) => {
+    if (index === 0) return 'Deal';
+    const frame = lookback.frames[index];
+    return who(frame.p) + ' · ' + (frame.m[0] === 11 ? 'Return ' : '') + desc(frame.m, frame.s.level);
+  };
+  const first = Math.max(0, Math.min(pos - 1, n - 2));
+  const nearby = Array.from({ length: Math.min(3, n + 1) }, (_, i) => {
+    const index = first + i;
+    const label = `<small>${index === 0 ? 'Deal' : 'Move ' + index}</small><b>${index === 0 ? 'Opening hand' : esc(descAt(index))}</b>`;
+    return index === pos
+      ? `<div aria-current="step">${label}</div>`
+      : btn('jump:' + index, label, 'neighbor');
+  }).join('');
+  const back = btn('live', ic('play', true) + 'Live', 'live', 'aria-label="Back to live play"');
+  app.innerHTML = `<main class="boardWrap browsing">
+    <header>${circle('live', 'back', 'Return to table')}<div class="grow"><h3>Move history</h3><small>Game paused</small></div>${circle('log', 'history', 'Play history')}</header>
+    <div class="felt"><div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>
+    ${trickView(s, caption, false, trace, p, tribute ? m : null)}</div>
+    <div class="trail">${historyControls(pos)}${back}</div>
+    <div class="handBar row"><strong>You <small>· ${s.hand.length}</small></strong>
+    <input id="seekMove" aria-label="Review move" type="range" min="0" max="${n}" value="${pos}"></div>
+    ${handView(s, 'replay')}
+    <div class="moveNeighbors">${nearby}</div>
+  </main>`;
+}
+function stepHistory(delta) {
+  if (view === 'table' && delta < 0) seekMove(moveCount());
+  else if (view === 'lookback') seekMove(lookback.pos + delta);
+}
+function returnLive() {
+  if (view !== 'lookback') return;
+  turnStart += Date.now() - lookback.started;
+  lookback = null;
+  run();
+}
+
 function tableBar(s, own, canHint) {
   const v = own && pref.coach && canHint && s.phase === 1 && !series ? handValue(table) : null;
   const current = table.trace.at(-1);
   const line = v
     ? btn('ev', `EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`, 'estimate')
     : `<span>${current ? who(current.p) + ' · ' + desc(current.m, s.level) : s.phase ? 'Opening trick' : 'Tribute'}</span>`;
-  return `<div class="trail">${btn('log', ic('history') + 'Trick ' + (s.trick + 1), '', 'aria-label="Show previous turns"')}${line}</div>`;
+  return `<div class="trail">${historyControls()}${line}</div>`;
 }
 function board() {
   const s = current(),
@@ -650,22 +805,42 @@ function movesPanel(options, declare = false) {
   );
 }
 function logPanel() {
-  const s = current();
+  const s = current(),
+    interactive = view === 'table' || view === 'lookback';
   let prev = -1,
-    nth = 0;
+    pos = 0;
+  function event(html) {
+    pos++;
+    return interactive
+      ? btn('jump:' + pos, html, 'row event', lookback?.pos === pos ? 'aria-current="step"' : '')
+      : `<div class="row event">${html}</div>`;
+  }
   let text = s.tribute
-    .map(([a, b, c, r]) => `<p>${who(a)} ${r ? 'returned' : 'gave'} ${cardName(c)} to ${who(b)}</p>`)
+    .map(([a, b, c, r]) => {
+      const desc = `<span>${who(a)} ${r ? 'returned' : 'gave'} ${cardName(c)} to ${who(b)}</span>`;
+      return r ? event(desc) : `<p>${desc}</p>`;
+    })
     .join('');
-  for (let { p, m, t } of table.trace) {
+  for (const { p, m, t } of table.trace) {
     if (prev !== t) {
       text += `<div class="kicker line" style="padding-top:12px;margin-top:12px">Trick ${t + 1}</div>`;
       prev = t;
-      nth = 0;
     }
-    text += `<div class="row event"><span class="${rel(p, me) % 2 ? '' : 'gold'}"><small>${++nth}</small> ${who(p)}</span>${m[0] ? mini(m[2], s.level) : '<small>Pass</small>'}</div>`;
+    text += event(
+      `<span class="${rel(p, me) % 2 ? '' : 'gold'}"><small>${pos + 1}</small> ${who(p)}</span>${m[0] ? mini(m[2], s.level) : '<small>Pass</small>'}`,
+    );
   }
-  modal('Play history', '<div id="trickLog">' + (text || '<p>No cards played yet.</p>') + '</div>');
-  $('trickLog').scrollTop = $('trickLog').scrollHeight;
+  modal(
+    'Play history',
+    (interactive && pos ? '<small>Tap any move to review it at the table.</small>' : '') +
+      '<div id="trickLog">' +
+      (text || '<p>No cards played yet.</p>') +
+      '</div>',
+  );
+  const list = $('trickLog'),
+    active = list.querySelector('[aria-current]');
+  if (active) active.scrollIntoView({ block: 'center' });
+  else list.scrollTop = list.scrollHeight;
 }
 
 const timeLabel = (ts) =>
@@ -704,7 +879,33 @@ function firsts(a) {
 }
 const graded = (a) => firsts(a).flatMap((r) => r.notes.filter((n) => !n.hint));
 const accuracy = (ns) => (ns.length ? Math.round(avg(ns.map((n) => points(n.gap)))) + '%' : '—');
-const scoreLabel = (g) => `<span class="grade ${rating(g)[1]}">${rating(g)[0]}</span>`;
+const gradeSymbols = {
+  Best: ic('star', true),
+  Excellent:
+    '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="fill:currentColor;stroke:none"><path d="M3 10h4v11H3zm6 0 4-5 .8-3c3 0 3 2 2.7 4L16 9h4q3 0 2 3l-2 7q-.5 2-3 2H9z"/></svg>',
+  Inaccuracy: '?!',
+  Mistake: '?',
+  Blunder: '??',
+};
+function scoreLabel(g) {
+  const label = rating(g)[0];
+  return `<span class="grade"><span aria-hidden="true" class="medal ${label.toLowerCase()}">${gradeSymbols[label]}</span>${label}</span>`;
+}
+function gradeKey() {
+  const meaning = [
+    'Top choice or tied for best',
+    'Very close to the top choice',
+    'A small step down',
+    'A clearer loss of value',
+    'A large missed opportunity',
+  ];
+  modal(
+    'Coach ratings',
+    `<div class="stack"><p class="small">The coach ranks legal moves from your position. Your grade compares your move with the highest ranked choice.</p>
+    ${[0, 0.05, 0.1, 0.27, 0.58].map((gap, i) => `<div class="row">${scoreLabel(gap)}<small>${meaning[i]}</small></div>`).join('')}
+    <p class="small">The hand forecast estimates outcomes separately. The grade is based on the coach’s ranking, so it can differ from the EV change.</p>${btn('close', 'Got it', 'primary')}</div>`,
+  );
+}
 const theme = (s, b) =>
   !s.trick && !s.last && s.hand.length === 27
     ? 'lead'
@@ -783,14 +984,19 @@ function explain({ s, best, move, gap, ranked }) {
       tips.push(
         'This takes the lead away from your partner, so check how close your own hand is to going out.',
       );
-    if (other && best.turns < other.turns && other.m[0])
+    if (
+      other &&
+      other.m[0] &&
+      best.turns < other.turns &&
+      planFor(s, best).length < planFor(s, other).length
+    )
       tips.push(
         'The planner sees ' +
-          best.turns +
+          planFor(s, best).length +
           ' more play' +
-          (best.turns === 1 ? '' : 's') +
+          (planFor(s, best).length === 1 ? '' : 's') +
           ' to empty your hand, compared with ' +
-          other.turns +
+          planFor(s, other).length +
           ' after the alternative, assuming you keep the lead.',
       );
     else if (other && best.singles < other.singles)
@@ -810,8 +1016,9 @@ function explain({ s, best, move, gap, ranked }) {
           ' and leaves ' +
           (s.hand.length - b[2].length) +
           '. The planner estimates ' +
-          best.turns +
-          ' more plays if you keep control.',
+          planFor(s, best).length +
+          (planFor(s, best).length === 1 ? ' more play' : ' more plays') +
+          ' if you keep control.',
       );
   }
   if (gap > 0 && gap < 0.1) tips.unshift('Close call. The model gives these plays similar scores.');
@@ -864,18 +1071,10 @@ function choose(m) {
 function lineMove(m, level) {
   return m[0] ? mini(m[2], level) : '<strong class="passText">Pass</strong>';
 }
-function remainder(s, m) {
-  let r = sorted(s);
-  for (const c of m[2]) r.splice(r.indexOf(c), 1);
-  return r.length
-    ? `<div class="remain">${r.map((c) => face(c, s.level)).join('')}</div>`
-    : '<b class="gold">Out</b>';
-}
 function showFeedback() {
   const f = feedback,
     { note: n, s, move, best, ranked, selected: r, key } = f;
   const isReview = !!f.rec;
-  const after = (r.outlook ??= GD.estimate(s, f.trace, r.m));
   view = 'feedback';
   document.body.className = 'inside';
   const compare =
@@ -885,7 +1084,7 @@ function showFeedback() {
   const block = (x, h) =>
     btn(
       'line:' + ranked.indexOf(x),
-      `<span class="grow">${h}<small>${desc(x.m, s.level)} · ${best.q - x.q < 0.005 ? 'Top EV' : evNum(x.q - best.q) + ' levels'}</small></span>${lineMove(x.m, s.level)}`,
+      `<span class="grow">${h}<small>${desc(x.m, s.level)}</small></span>${lineMove(x.m, s.level)}`,
       'listing compare',
       `aria-pressed="${r === x}"`,
     );
@@ -907,15 +1106,15 @@ function showFeedback() {
     : `<div class="row">${series ? btn('fork', 'Play it out', 'secondary') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}</header>
- <div class="box stack"><div class="row">${scoreLabel(n.gap)}<small>${n.hint ? 'Hint used' : n.gap < 0.0001 ? 'Top-ranked play' : 'Gap ' + n.gap.toFixed(2) + ' levels'}</small></div>
- ${valueDetails(f.value)}
+ <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
  <p>${explain(f)}</p>
- <div>${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
- <div class="line after"><div class="row"><b>After ${r === move ? 'your play' : r === best ? 'coach pick' : 'this play'}</b><small>${r.turns} est. ${r.turns === 1 ? 'play' : 'plays'} left</small></div>
- <div class="afterEV">EV <b>${evNum(after.ev)}</b> · Win <b>${chance(after.win)}</b> · 1–2 <b>${chance(after.sweep)}</b></div>${remainder(s, r.m)}</div>
+ <div><small>Tap a play to see its forecast and remaining cards.</small>
+ ${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
+ ${compareValues(f, compare)}
+ <div class="line after">${remainder(s, r)}</div>
  ${alt.length ? `<details id="alternates" ${f.expand ? 'open' : ''}><summary>More choices</summary>${alt.map((x, i) => block(x, 'Option ' + (i + 1))).join('')}</details>` : ''}
  </div>${slot}
- <p class="small txt">${s.last ? 'On the table · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}<br>Tap a play to see its forecast. Move gaps compare each choice with the coach pick.</p></main>`;
+ <p class="small txt">${s.last ? 'On the table · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</p></main>`;
 }
 function nextDecision() {
   if (series) {
@@ -984,7 +1183,7 @@ function summary(rec, live = false) {
         ? 'again'
         : null;
   const summaryText = rec.key
-    ? rating(ns[0].gap)[0]
+    ? scoreLabel(ns[0].gap)
     : `${rec.practice ? 'Practice' : modes[type]} · ${full ? 'Hand ' + rec.round + ' · ' : ''}Level ${ranks[rec.lv]}`;
   app.innerHTML = `<main class="page stack">
  <header>${circle('tab:' + (live ? 'play' : 'history'), 'back', 'Back')}<span class="grow">${summaryText}</span>${live ? btn('tab:play', 'Done', 'thin') : ''}</header>
@@ -1543,6 +1742,15 @@ async function dispatch(action) {
             '</div>',
         );
       break;
+    case 'recent':
+      stepHistory(+v);
+      break;
+    case 'live':
+      returnLive();
+      break;
+    case 'jump':
+      seekMove(+v);
+      break;
     case 'log':
       logPanel();
       break;
@@ -1588,6 +1796,9 @@ async function dispatch(action) {
     }
     case 'pass':
       if (mine() && table.s.last) choose([0, 0, []]);
+      break;
+    case 'gradeKey':
+      gradeKey();
       break;
     case 'line':
       feedback.expand = $('alternates')?.open;
@@ -1801,8 +2012,48 @@ document.addEventListener('click', (e) => {
     toast('Could not complete that action.');
   });
 });
+document.addEventListener('keydown', (e) => {
+  if (sheet.open || !['table', 'lookback'].includes(view) || e.altKey || e.metaKey || e.ctrlKey)
+    return;
+  if (e.key === 'Escape' && view === 'lookback') {
+    e.preventDefault();
+    returnLive();
+    return;
+  }
+  if (!['ArrowLeft', 'ArrowRight'].includes(e.key) || e.target.matches('input,select,textarea'))
+    return;
+  e.preventDefault();
+  stepHistory(e.key === 'ArrowLeft' ? -1 : 1);
+});
+let tableSwipe;
+document.addEventListener('pointerdown', (e) => {
+  tableSwipe =
+    e.isPrimary &&
+    e.button === 0 &&
+    !sheet.open &&
+    ['table', 'lookback'].includes(view) &&
+    e.target.closest('.felt') &&
+    !e.target.closest('button')
+      ? { id: e.pointerId, x: e.clientX, y: e.clientY }
+      : null;
+});
+document.addEventListener('pointercancel', () => {
+  tableSwipe = null;
+});
+document.addEventListener('pointerup', (e) => {
+  if (!tableSwipe || tableSwipe.id !== e.pointerId) return;
+  const dx = e.clientX - tableSwipe.x,
+    dy = e.clientY - tableSwipe.y;
+  tableSwipe = null;
+  if (!sheet.open && Math.abs(dx) > Math.max(42, 1.6 * Math.abs(dy))) stepHistory(dx > 0 ? -1 : 1);
+});
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.id === 'seekMove') {
+    seekMove(+el.value);
+    $('seekMove')?.focus({ preventScroll: true });
+    return;
+  }
   if (el.id === 'scrub') replayAt(+el.value);
   if (el.id === 'level') pref.lv = +el.value;
   if (el.id === 'focus') topic = el.value;

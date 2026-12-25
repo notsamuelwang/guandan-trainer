@@ -203,7 +203,19 @@ const GD = (() => {
     g.log = [];
     return g;
   }
-  function estimate(s, trace, move = null) {
+  const levels = [-3, -2, -1, 1, 2, 3];
+  // Fit on independent v6 self-play deals with hidden cards sampled exactly as in the app.
+  // A shared correction for all options avoids favoring any move or changing the coach.
+  function calibrate(prob, total) {
+    const progress = Math.min(1, Math.max(0, (108 - total) / 54));
+    const bias = -0.04672 - 0.065187 * progress;
+    const weights = prob.map((p, k) =>
+      Math.exp(0.32719 * Math.log(Math.max(1e-9, p)) + levels[k] * bias),
+    );
+    const sum = weights.reduce((a, b) => a + b);
+    for (let i = 0; i < 6; i++) prob[i] = weights[i] / sum;
+  }
+  function estimate(s, trace, move = null, raw = false) {
     if (s.phase !== 1) return null;
     const draw = sampleDeals(s, trace),
       x = observation(s, trace);
@@ -243,8 +255,63 @@ const GD = (() => {
       if (total > 0) for (let k = 0; k < 6; k++) prob[k] /= total;
       else prob[win ? 4 : 1] = 1;
     }
-    const ev = prob.reduce((v, p, k) => v + p * [-3, -2, -1, 1, 2, 3][k], 0);
+    // Never adjust actual rollout results or a position with a known winning team.
+    if (!raw && !late && !order.length && (!move || move[2].length !== s.hand.length))
+      calibrate(
+        prob,
+        s.counts.reduce((a, b) => a + b),
+      );
+    const ev = prob.reduce((v, p, k) => v + p * levels[k], 0);
     return { ev, win: prob[3] + prob[4] + prob[5], sweep: prob[5], prob, n, late };
   }
-  return { Table, rel, same, rk, observation, evaluate, estimate, sampleDeals, forecast };
+  // Construct an actual example cover. Use the rules engine to pick physical cards for each lead.
+  function groupHand(cards, level, target) {
+    if (!cards.length) return [];
+    const start = new Uint8Array(54);
+    cards.forEach((c) => start[c]++);
+    const blank = new Uint8Array(54);
+    const snapshot = { cur: 0, level, owner: 0, passes: 0, out: [] };
+    const seen = new Map(),
+      path = [];
+    let best = null,
+      budget = 750;
+    const category = (c) => (c === level * 4 + 1 ? 15 : rk(c));
+    const weight = (m) => m[2].length + (m[0] >= 8 ? 1.5 : 0);
+    function visit(hand, left) {
+      if (!left) {
+        if (!best || path.length < best.length) best = path.slice();
+        return;
+      }
+      if (budget <= 0 || (best && (best.length <= target || path.length + 1 >= best.length))) return;
+      const key = String.fromCharCode(...hand);
+      if ((seen.get(key) ?? Infinity) <= path.length) return;
+      seen.set(key, path.length);
+      budget--;
+      const moves = simulationAt(snapshot, [], [hand, blank, blank, blank]).options();
+      const ways = new Uint16Array(16);
+      let longest = 1;
+      for (const m of moves) {
+        longest = Math.max(longest, m[2].length);
+        for (const rank of new Set(m[2].map(category))) ways[rank]++;
+      }
+      if (best && path.length + Math.ceil(left / longest) >= best.length) return;
+      let pivot = -1;
+      for (let k = 0; k < ways.length; k++)
+        if (ways[k] && (pivot === -1 || ways[k] < ways[pivot])) pivot = k;
+      const choices = moves
+        .filter((m) => m[2].some((c) => category(c) === pivot))
+        .sort((a, b) => weight(b) - weight(a));
+      for (const m of choices) {
+        const next = hand.slice();
+        for (const c of m[2]) next[c]--;
+        path.push(m);
+        visit(next, left - m[2].length);
+        path.pop();
+        if (budget <= 0 || best?.length <= target) return;
+      }
+    }
+    visit(start, cards.length);
+    return (best || []).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  }
+  return { Table, rel, same, rk, observation, evaluate, estimate, sampleDeals, forecast, groupHand };
 })();
