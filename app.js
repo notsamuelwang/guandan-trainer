@@ -31,6 +31,7 @@ const glyph = {
   chart: 'M4 20v-5M10 20V9M16 20V4M22 20H2',
   link: 'M9 15l6-6M12 6l2-2a4 4 0 0 1 6 6l-3 3M7 11l-3 3a4 4 0 0 0 6 6l2-2',
   pause: 'M8 5v14M16 5v14',
+  copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
   save: 'M6 3h12v18l-6-4-6 4z',
   sort: 'M3 5h18M3 12h12M3 19h7',
 };
@@ -963,17 +964,15 @@ const timeLabel = (ts) =>
   });
 const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 const pct = (a) => (a.length ? Math.round(100 * avg(a)) + '%' : '—');
-const needsReview = (gap) => gap >= 0.1;
-const rating = (gap) =>
-  gap < 0.0001
-    ? ['Best', 'good']
-    : !needsReview(gap)
-      ? ['Excellent', 'good']
-      : gap < 0.27
-        ? ['Inaccuracy', 'fair']
-        : gap < 0.58
-          ? ['Mistake', 'bad']
-          : ['Blunder', 'bad'];
+const gradeBands = [
+  [0, 'Best', 'Top choice or tied for best'],
+  [0.0001, 'Excellent', 'Very close to the top choice'],
+  [0.1, 'Inaccuracy', 'A small step down'],
+  [0.27, 'Mistake', 'A clearer loss of value'],
+  [0.58, 'Blunder', 'A large missed opportunity'],
+];
+const needsReview = (gap) => gap >= gradeBands[2][0];
+const rating = (gap) => gradeBands.findLast(([min]) => Math.max(0, gap) >= min)[1];
 const points = (gap) => Math.max(0, Math.round(100 - 100 * Math.max(0, gap - 0.1)));
 function firsts(a) {
   const seen = new Set();
@@ -1002,7 +1001,7 @@ const gradeSymbols = {
 const medal = (label) =>
   `<span aria-hidden="true" class="medal ${label.toLowerCase()}">${gradeSymbols[label]}</span>`;
 function scoreLabel(g) {
-  const label = rating(g)[0];
+  const label = rating(g);
   return `<span class="grade">${medal(label)}${label}</span>`;
 }
 // A forced play or auto-pass retires the previous grade. Bot actions leave it in place.
@@ -1016,7 +1015,7 @@ function lastDecision() {
 function moveBadge() {
   const n = lastDecision();
   if (!n) return '';
-  const label = rating(n.gap)[0];
+  const label = rating(n.gap);
   return btn(
     'lastMove',
     medal(label),
@@ -1037,17 +1036,20 @@ function reviewLastMove() {
   window.scrollTo(0, 0);
 }
 function gradeKey() {
-  const meaning = [
-    'Top choice or tied for best',
-    'Very close to the top choice',
-    'A small step down',
-    'A clearer loss of value',
-    'A large missed opportunity',
-  ];
+  const gap = view === 'feedback' ? feedback.note.gap : null;
+  const rules = gap != null && !feedback.note.policy
+    ? 'This hand used V6. The gap measures how far your play scored below its top choice.'
+    : 'V18 ranks the moves. Hybrid search checks close choices using possible deals. Its pick gets full credit. Other plays are graded by the gap to the highest network score.';
+  const intro =
+    gap == null
+      ? 'Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.'
+      : 'Your recorded score gap was <b>' +
+        gap.toFixed(4) +
+        '</b>. Each grade starts at the gap shown below.';
   modal(
     'Coach ratings',
-    `<div class="stack"><p class="small">V18 ranks legal moves. Hybrid search checks close choices using possible deals. The search pick gets full credit, and other moves are graded by how far they trail the highest network score. Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.</p>
-    ${[0, 0.05, 0.1, 0.27, 0.58].map((gap, i) => `<div class="row">${scoreLabel(gap)}<small>${meaning[i]}</small></div>`).join('')}
+    `<div class="stack"><p class="small">${rules}</p><p class="small">${intro}</p>
+    ${gradeBands.map(([min, , meaning]) => `<div class="row">${scoreLabel(min)}<small>${gap == null ? meaning : min.toFixed(4)}</small></div>`).join('')}
     <p class="small">The hand forecast estimates outcomes separately. The grade is based on the coach’s ranking, so it can differ from the EV change.</p>${btn('close', 'Got it', 'primary')}</div>`,
   );
 }
@@ -1086,6 +1088,7 @@ function analyze(g, m, coaching = true, savedNote = null) {
   const gap = savedNote?.gap ?? (move === best ? 0 : Math.max(0, top.q - move.q));
   return {
     s,
+    game: g.game,
     ranked,
     best,
     move,
@@ -1194,19 +1197,31 @@ function explain({ s, best, move, gap, ranked }) {
           kinds[b[0]].toLowerCase() +
           '. Check the groups you can still make without it.',
       );
-    if (!tips.length)
-      tips.push(
-        'This sheds ' +
-          b[2].length +
-          ' card' +
-          (b[2].length === 1 ? '' : 's') +
-          ' and leaves ' +
-          (s.hand.length - b[2].length) +
-          '. The planner estimates ' +
-          planFor(s, best).length +
-          (planFor(s, best).length === 1 ? ' more play' : ' more plays') +
-          ' if you keep control.',
-      );
+    if (!tips.length) {
+      const n = planFor(s, best).length;
+      const plays = n + (n === 1 ? ' more play' : ' more plays');
+      const left = s.hand.length - b[2].length;
+      const pick = move === best ? 'Your play' : 'The coach’s pick';
+      const remaining = left + (left === 1 ? ' card' : ' cards');
+      if (move !== best && move.m[0] && planFor(s, move).length === n) {
+        const yours = s.hand.length - move.m[2].length;
+        tips.push(
+          left === yours
+            ? 'Both plays leave ' + remaining + '.'
+            : pick + ' leaves ' + remaining + '. Your play leaves ' + yours + '.',
+          'Both have a route out in ' + plays + ' if you keep the lead.',
+        );
+      } else {
+        tips.push(
+          pick +
+            ' leaves ' +
+            remaining +
+            '. The planner finds a way out in ' +
+            plays +
+            ' if you keep the lead.',
+        );
+      }
+    }
   }
   if (gap > 0 && gap < 0.1) tips.unshift('Close call. The model gives these plays similar scores.');
   return tips.slice(0, 2).join(' ');
@@ -1260,14 +1275,89 @@ function choose(m) {
 function lineMove(m, level) {
   return m[0] ? mini(m[2], level) : '<strong class="passText">Pass</strong>';
 }
+function comparison({ move, best, ranked }) {
+  return move === best ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) || ranked[1] : best;
+}
+// Identify the actual loaded rules and weights, even in an offline or cached copy.
+let engineIDs;
+function debugReport(f) {
+  const { s, note, move, best, selected, ranked } = f;
+  engineIDs ??= packs.map((pack) => {
+    let h = 2166136261;
+    for (let i = 0; i < pack.length; i++) h = Math.imul(h ^ pack.charCodeAt(i), 16777619);
+    return (h >>> 0).toString(16);
+  });
+  // Only the decision-time seat view and public plays. A saved deal or its seed
+  // would reveal hidden hands. Avoid later plays and account / record metadata.
+  const rank = (x) => ranked.indexOf(x) + 1;
+  const shown = new Set([move, comparison(f), selected].filter(Boolean));
+  return JSON.stringify({
+    format: 'Guandan/1',
+    build: document.documentElement.dataset.build,
+    engine: engineIDs,
+    policy: note.policy === 18 ? 18 : 6,
+    search: ['policy', 'early', 'middle', 'late', 'forced'].includes(note.search) ? note.search : 'none',
+    mode: f.key ? 'puzzle' : f.game ? 'full' : 'single',
+    level: ranks[s.level],
+    seats: s.counts.map((_, p) => who(p, s.cur)),
+    hand: s.hand.map(cardName).join(' '),
+    position: s,
+    trace: f.trace.map(({ t, p, m }) => [t, p, m]),
+    grade: rating(note.gap),
+    recordedGap: note.gap,
+    recordedPick: note.b,
+    hint: !!note.hint,
+    thresholds: Object.fromEntries(gradeBands.map(([min, name]) => [name, min])),
+    explanation: explain(f),
+    before: f.value,
+    played: rank(move),
+    coach: rank(best),
+    selected: rank(selected),
+    scoreGap: Math.max(...ranked.map((x) => x.q)) - move.q,
+    shown: Array.from(shown, (x) => ({
+      rank: rank(x),
+      play: desc(x.m, s.level),
+      cards: x.m[2].map(cardName).join(' '),
+      score: x.q,
+      forecast: x.outlook,
+      plan: planFor(s, x),
+    })),
+    ranking: ranked.map(({ m, q }) => [m, q]),
+    encoding: {
+      trace: '[trick,seat,move]',
+      ranking: '[move,score] in rank order from 1',
+      move: '[kind,key,card IDs]',
+      kinds,
+      cards: '0–51 by rank 2 to A, suits ♠♥♣♦, 52 small joker, 53 big joker',
+    },
+  });
+}
+async function copyDebug(f) {
+  const report = debugReport(f);
+  try {
+    await navigator.clipboard.writeText(report);
+    toast('Debug info copied');
+  } catch {
+    if (view !== 'feedback' || feedback !== f) return;
+    modal(
+      'Copy debug info',
+      `<div class="stack"><p class="small">Automatic copy is unavailable. Select all and copy this text to share your hand and the public plays.</p>
+      <textarea class="field" aria-label="Debug info" id="debugText" rows="6" readonly></textarea>
+      ${btn('close', 'Done', 'primary')}</div>`,
+    );
+    const field = $('debugText');
+    field.value = report;
+    field.focus();
+    field.select();
+  }
+}
 function showFeedback() {
   const f = feedback,
     { note: n, s, move, best, ranked, selected: r, key } = f;
   const isReview = !!f.rec;
   view = 'feedback';
   document.body.className = 'inside';
-  const compare =
-    move === best ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) || ranked[1] : best;
+  const compare = comparison(f);
   const alt = ranked.filter((x) => x !== best && x !== move && x !== compare);
   const limit = f.limit || 12;
   const single = move === best;
@@ -1297,7 +1387,7 @@ function showFeedback() {
     ? `<div class="split">${btn('fork', 'Play from here', 'secondary')}${btn('backReview', 'Back to review', 'primary')}</div>`
     : `<div class="row">${series ? btn('fork', 'Play it out', 'secondary') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
- <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}</header>
+ <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
  <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
  <div><small>${s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</small>
  <p>${explain(f)}</p></div>
@@ -2033,6 +2123,9 @@ async function dispatch(action) {
       break;
     case 'gradeKey':
       gradeKey();
+      break;
+    case 'copyDebug':
+      if (view === 'feedback' && feedback) await copyDebug(feedback);
       break;
     case 'moreChoices': {
       const scroll = document.querySelector('.choiceList').scrollTop;
