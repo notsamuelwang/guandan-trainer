@@ -534,14 +534,24 @@ function run() {
     );
   }
 }
+const receivedCard = (c) => (c >= 52 ? 'a ' + cardName(c).toLowerCase() : cardName(c));
 function showTribute(reviewing = false) {
   // During rewind only show exchanges that have happened in this frame.
   const s = view === 'lookback' ? lookback.frames[lookback.pos].s : current();
+  // Keep each tribute alongside its own return, even if two pairs exchanged cards.
+  const transfer = ([from, to, c, returned]) => `<div class="transfer">
+    ${mini([c], s.level)}
+    <div><b>${who(to)} received ${receivedCard(c)}</b>
+    <small>${returned ? 'Return' : 'Tribute'} from ${from === me ? 'you' : who(from)}</small></div></div>`;
   const list = s.tribute
-    .map(
-      ([a, b, c, ret]) =>
-        `<div class="row transfer"><span>${who(a)} <small>${ret ? 'returned' : 'gave'}</small></span>${mini([c], s.level)}<span>${ic('arrow')} ${who(b)}</span></div>`,
-    )
+    .filter((t) => !t[3])
+    .sort((a, b) => Number(b.slice(0, 2).includes(me)) - Number(a.slice(0, 2).includes(me)))
+    .map((gift) => {
+      const [from, to] = gift;
+      const back = s.tribute.find((t) => t[3] && t[0] === to && t[1] === from);
+      return `<div class="exchangePair${from === me || to === me ? ' minePair' : ''}">${transfer(gift)}
+      ${back ? transfer(back) : `<div class="awaitReturn">${to === me ? 'Return' : who(to) + ' will return'} a card to ${from === me ? 'you' : who(from)}.</div>`}</div>`;
+    })
     .join('');
   const hint =
     s.phase === 0
@@ -558,11 +568,11 @@ function seatName(s, p) {
   const gift = s.tribute.find(([, to]) => to === p);
   if (!gift) return who(p);
   const [from, , c, returned] = gift;
-  const label = `${who(p)} received ${cardName(c)} from ${who(from)} ${returned ? 'as a return' : 'as tribute'}`;
+  const label = `${who(p)} received ${receivedCard(c)} from ${who(from)} ${returned ? 'as a return' : 'as tribute'}`;
   const mark = `<span class="tributeMark${returned ? ' returned' : ''}${redCard(c) ? ' red' : ''}${c >= 52 ? ' word' : ''}">${c >= 52 ? 'JOKER' : cardName(c)}</span>`;
   return btn(
     'tribute',
-    who(p) + mark,
+    `<span class="giftName">${who(p)}${mark}</span><span class="giftFrom">from ${from === me ? 'you' : who(from)}</span>`,
     'recipient',
     `aria-label="${label}. View exchange" title="${label}"`,
   );
@@ -652,12 +662,12 @@ function trickView(s, status, own, trace = table.trace, actor, returned) {
       ${m[0] ? mini(m[2], s.level) : '<span class="passed">Pass</span>'}</div>`;
   }).join('');
   const target = returned
-    ? `<div class="onTable">${who(actor)} returned${mini(returned[2], s.level)}</div>`
+    ? `<div class="onTable">${who(actor)} returned${mini(returned[2], s.level)}<small>to ${who(s.tribute.find((t) => t[0] === actor && t[3])[1])}</small></div>`
     : !s.phase
-      ? `<div class="onTable">Return tribute${mini(
+      ? `<div class="onTable">${who(s.cur)} received${mini(
           s.tribute.filter((t) => t[1] === s.cur && !t[3]).map((t) => t[2]),
           s.level,
-        )}<small>Return to ${who(s.pending)}</small></div>`
+        )}<small>from ${s.pending === me ? 'you' : who(s.pending)}</small></div>`
       : !actions.length
         ? `<div class="onTable"><div class="crest">♠</div><small>Opening trick</small></div>`
         : placed;
@@ -687,7 +697,13 @@ function handValue(g) {
   return values.get(g.s);
 }
 function valueDetails(v) {
-  return `<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
+  const basis =
+    v.basis === 'finish'
+      ? '<p>You can go out first now. These odds assume you do.</p>'
+      : v.basis === 'forced'
+        ? '<p>Based on your only legal move.</p>'
+        : '';
+  return `${basis}<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
     <div><small>Team win</small><strong>${chance(v.win)}</strong></div>
     <div><small>1–2 finish</small><strong>${chance(v.sweep)}</strong></div></div>
     <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div>`;
@@ -710,10 +726,10 @@ function compareValues(f, compare) {
   const name = (c) => desc(c.m, s.level);
   return `<div class="forecast"><table aria-label="Expected results for your team">
     <thead><tr><th>Hand forecast</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
-    <tbody>${value ? line('Before move', value) : ''}
+    <tbody>${value ? line(value.basis === 'finish' ? 'If you go out' : value.basis === 'forced' ? 'Only move' : 'Before move', value) : ''}
     ${choices.map((c) => line(esc(name(c)), c.outlook, c === selected)).join('')}</tbody>
     </table>
-    ${value ? `<div class="row change"><span>EV change from before</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>` : ''}
+    ${value ? `<div class="row change"><span>${value.basis === 'finish' ? 'EV vs going out' : 'EV change from before'}</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>` : ''}
     ${selected !== best ? `<div class="row change"><span>EV vs coach pick</span><b>${evDiff(prediction.ev, reference.ev)} levels</b></div>` : ''}
     </div>`;
 }
@@ -834,7 +850,8 @@ function returnValue(m, g = table) {
   if (!cache.has(c)) cache.set(c, GD.estimate(g.view(g.s.cur), [], m));
   return cache.get(c);
 }
-const estimateText = (v) => `EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`;
+const estimateText = (v) =>
+  `${v.basis === 'finish' ? 'Go out · ' : ''}EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`;
 // The bot return policy uses hand-shape points, which have no level units.
 // Use the same matched-deal forecasts and displayed precision as Compare returns.
 function rankedReturns(g) {
@@ -846,6 +863,10 @@ function rankedReturns(g) {
     })
     .sort((a, b) => b.outlook.ev - a.outlook.ev);
 }
+function receivedText(s) {
+  const gift = s.tribute.find((t) => t[1] === s.cur && !t[3]);
+  return gift ? `You received ${receivedCard(gift[2])} from ${who(gift[0], s.cur)}.` : '';
+}
 function returnPanel() {
   const state = table.s;
   const moves = table.options();
@@ -855,7 +876,7 @@ function returnPanel() {
   modal(
     'Compare returns',
     `<div class="stack">
-    <p class="small">Estimated team results after returning a card to ${who(state.pending)}. ${pending > 1 ? 'Your partner’s return is simulated. ' : ''}Tap a row to select a card.</p>
+    <p class="small">${receivedText(state)} Estimated team results after your return. ${pending > 1 ? 'Your partner’s return is simulated. ' : ''}Tap a row to select a card.</p>
     <div class="returnGrid" id="returnList" aria-live="polite"><p class="muted">Comparing returns…</p></div>
     <small>These are estimates from 32 possible deals. Small differences can be noise. Hint picks the highest EV. Returns tied at the displayed precision get the same grade.</small></div>`,
     'returnEV',
@@ -973,7 +994,7 @@ function updateHand() {
   const s = table.s;
   const base =
     s.phase === 0
-      ? 'Select a card of 10 or lower'
+      ? 'Return a card of 10 or lower to ' + who(s.pending)
       : s.last
         ? 'Beat the ' + kinds[s.last[0]].toLowerCase() + ' or pass'
         : 'Select cards to lead';
@@ -1270,7 +1291,32 @@ function explain({ s, best, move, gap, ranked }) {
   if (b[2].length === s.hand.length)
     return 'This play empties your hand immediately. Your finishing place is locked in even if another player beats it.';
   if (b[0] === 9 && b[2].includes(s.level * 4 + 1)) return wildFlush(s, b, move.m);
-  if (other?.f[31] && !best.f[31] && b[0] !== 9)
+  // Identify a concrete natural straight flush before describing a generic
+  // loss of bomb potential. A second copy can leave the flush intact.
+  if (b[0] === 5 && b[1] === 9 && !s.last) {
+    tips.push(
+      '10–A is the highest straight. Leading it now forces anyone who wants to beat it to bomb. Saving it gives you a reply to a lower straight later.',
+    );
+  }
+  const preserves = (play, flush) =>
+    flush.every((c) => s.hand.filter((k) => k === c).length > play[2].filter((k) => k === c).length);
+  const flush =
+    other &&
+    other.m[0] &&
+    other.m[0] !== 9 &&
+    b[0] !== 9 &&
+    ranked.find(
+      ({ m }) =>
+        m[0] === 9 &&
+        !m[2].includes(s.level * 4 + 1) &&
+        preserves(b, m[2]) &&
+        !preserves(other.m, m[2]),
+    );
+  if (flush)
+    tips.push(
+      'The coach’s pick keeps the ' + flush.m[2].map(cardName).join(' ') + ' straight flush intact.',
+    );
+  else if (other?.f[31] && !best.f[31] && b[0] !== 9)
     tips.push('This line preserves a possible straight flush. The alternative breaks it up.');
   if (other?.f[16] && !best.f[16] && tips.length === 0)
     tips.push(
@@ -1533,7 +1579,7 @@ function showFeedback() {
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
  <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
  <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
- <p>${explain(f)}</p></div>
+ <p>${!s.phase ? receivedText(s) + ' ' : ''}${explain(f)}</p></div>
  <div><small>${s.phase ? 'Tap a play' : 'Tap a return'} to compare forecasts.</small>
  ${block(move, (s.phase ? 'Your play' : 'Your return') + (single ? ' · Coach pick' : ''))}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
  ${compareValues(f, compare)}

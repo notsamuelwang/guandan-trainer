@@ -1647,15 +1647,33 @@ meter::-moz-meter-bar {
 }
 /* This label records a transfer, even after the card has been played. */
 .recipient {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
   min-height: 0;
   padding: 0;
   border-radius: 4px;
-  gap: 4px;
+  gap: 1px;
   position: relative;
   vertical-align: middle;
   font: inherit;
   text-shadow: inherit;
   white-space: nowrap;
+}
+.giftName {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+.giftFrom {
+  color: #c4dbd1;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.12;
+}
+.seat1 .giftFrom,
+.seat3 .giftFrom {
+  font-size: clamp(9px, 2.95cqw, 11px);
 }
 .recipient::after {
   content: '';
@@ -1684,18 +1702,37 @@ meter::-moz-meter-bar {
   font-size: 10px;
   letter-spacing: -0.5px;
 }
-.transfer {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  font-weight: 700;
+.exchangePair {
+  padding: 0 14px;
+  border: 1px solid #cfe5da3b;
+  border-radius: 16px;
 }
-.transfer > span:last-child {
+.exchangePair.minePair {
+  border-color: #edcc855e;
+  background: #d7bb6210;
+}
+.transfer {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 14px;
+  padding: 12px 0;
+  font-size: 16px;
+  line-height: 1.25;
+}
+.transfer + .transfer,
+.awaitReturn {
+  border-top: 1px solid #cfe5da2e;
+}
+.awaitReturn {
+  padding: 10px 0;
+  color: var(--gold);
+  font-size: 14px;
+  font-weight: 650;
 }
 .transfer small {
   display: block;
+  font-size: 14px;
+  margin-top: 3px;
   font-weight: 500;
 }
 .handBar strong {
@@ -2296,6 +2333,10 @@ dialog .switch button {
   .felt .seat2 .backs {
     height: 44px;
     transform: scale(0.58);
+  }
+  .felt .seat2 .recipient {
+    flex-direction: row;
+    gap: 5px;
   }
   .felt .seat1,
   .felt .seat3 {
@@ -3038,10 +3079,11 @@ dialog .switch button {
 }
 @container (height < 325px) and (545px < width < 725px) {
   .highCounts {
-    top: 6px;
-    left: 84px;
-    width: 144px;
+    top: 4px;
+    left: 83px;
+    width: 135px;
     gap: 3px;
+    padding-block: 3px;
   }
 }
 @container (width < 345px) {

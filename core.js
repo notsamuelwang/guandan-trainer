@@ -357,6 +357,31 @@ function createGD(packs) {
     const hands = new Uint8Array(net.memory.buffer, ptr, n * 162);
     new Uint8Array(solver.memory.buffer, solver.samples(), hands.length).set(hands);
   }
+  // V54 uses the same deal for both arms. Check a belief proposal before
+  // either arm is played, including the referee's suit tie-break. The
+  // constrained fallback handles cards immediately returned to their payer.
+  function transferDraws(s, trace, seed, n, late) {
+    const draw = sampleDeals(s, trace);
+    const sentBack = s.tribute.some(
+      ([a, b, c, ret]) =>
+        ret && s.tribute.some(([p, q, k, r]) => !r && a === q && b === p && c === k),
+    );
+    for (let j = 0; j < n; j++) {
+      let accepted = false;
+      for (let retry = 0; !sentBack && retry < 16; retry++) {
+        const ptr = solver.propose(seed, j, retry, late);
+        if (draw.accepts(new Uint8Array(solver.memory.buffer, ptr, 162))) {
+          accepted = true;
+          break;
+        }
+      }
+      if (!accepted) {
+        const h = draw(),
+          dest = new Uint8Array(solver.memory.buffer, solver.samples() + 162 * j, 162);
+        for (let r = 0; r < 3; r++) dest.set(h[(s.cur + 1 + r) % 4], 54 * r);
+      }
+    }
+  }
   function checkLead(rows, seed, hybrid, choices, policy, sampled, stage = 'lead') {
     const before = hybrid.after,
       arms = [...new Set([before, ...choices])],
@@ -433,14 +458,19 @@ function createGD(packs) {
     }
     if (!late && !choices.length && !alts.length && !finish.length) return result;
     prepare(s, trace, rows);
-    // The joint sampler has no transfer constraints. Keep the conditioned
-    // sampler for tribute, and the normal endgame for match rewards.
-    const sampled =
-      policy === 43 &&
-      !s.anti &&
-      !s.tribute.length &&
-      (late ? s.out.length < 2 && s.round === 1 : !early);
-    if (sampled && (late || alts.length)) jointDraws(seed, late ? 40 : 36, late);
+    const transfers = !!(s.anti || s.tribute.length);
+    const joint = policy === 43 && !transfers && (late ? s.out.length < 2 && s.round === 1 : !early);
+    const sampled = transfers || joint;
+    if (transfers) {
+      const closeDeals = alts.length ? (early ? 16 : 36) : 0;
+      transferDraws(
+        s,
+        trace,
+        seed,
+        late ? 40 : Math.max(closeDeals, finish.length || choices.length ? 32 : 0),
+        late,
+      );
+    } else if (joint && (late || alts.length)) jointDraws(seed, late ? 40 : 36, late);
     if (late)
       return {
         ...result,
@@ -450,7 +480,12 @@ function createGD(packs) {
       };
     let hybrid = alts.length ? checkClose(before, alts, gap, seed, early, sampled) : result;
     // Draw count affects the random stream used to assign physical copies.
-    if (sampled && (finish.length || choices.length)) jointDraws(seed, 32, false);
+    if (joint && (finish.length || choices.length)) {
+      // Close-call rollouts overwrite the scorer's observation buffer.
+      // Restore the root before drawing a fresh 32-deal bomb comparison.
+      if (alts.length) belief(s, trace);
+      jointDraws(seed, 32, false);
+    }
     if (finish.length) hybrid = checkLead(rows, seed, result, finish, policy, sampled, 'finish');
     return choices.length ? checkLead(rows, seed, hybrid, choices, policy, sampled) : hybrid;
   }
@@ -653,7 +688,9 @@ function createGD(packs) {
       for (let k = 0; k < n; k++) pool.push(c);
     });
     if (pool.length !== seats.length) throw Error('Inconsistent public card counts');
-    if (s.phase === 0) return tributeSampler(s, known, seats, pool, random);
+    // Transfer evidence survives the return and all later tricks. A known
+    // returned card is already pinned above and is exempt from the payer cap.
+    if (s.tribute.length || s.anti) return tributeSampler(s, known, seats, pool, random);
     return () => {
       const hands = known.map((h) => h.slice());
       for (let i = pool.length - 1; i >= 0; --i) {
@@ -664,7 +701,7 @@ function createGD(packs) {
       return hands;
     };
   }
-  // At the return, a payer cannot still hold a stronger natural card than
+  // A payer cannot still hold a stronger natural card than
   // the one they gave. The rules engine breaks equal ranks by lowest card ID.
   const strength = (c, lv) => (c >= 52 ? rk(c) + 1 : rk(c) === lv ? 13 : rk(c));
   function tributeSampler(s, known, seats, pool, random) {
@@ -674,12 +711,19 @@ function createGD(packs) {
       // If both big jokers were on the paying side, tribute would be cancelled.
       if (!returned) limit[from] = priority(card) - Number(card === 53);
     }
+    if (s.anti) {
+      // Cancellation reveals both big jokers were on the paying side.
+      // Only the previous fourth place pays unless teammates swept.
+      const order = s.result.order;
+      const payers = order.slice(order[0] % 2 === order[1] % 2 ? 2 : 3);
+      for (let p = 0; p < 4; p++) if (!payers.includes(p)) limit[p] = priority(53) - 1;
+    }
     // Known transfers are already fixed. Fill the most restricted seats
     // first, drawing without replacement from the eligible prefix.
     seats.sort((a, b) => limit[a] - limit[b]);
     pool.sort((a, b) => priority(a) - priority(b));
     const end = limit.map((cap) => pool.filter((c) => priority(c) <= cap).length);
-    return () => {
+    const draw = () => {
       const hands = known.map((h) => h.slice()),
         cards = pool.slice();
       seats.forEach((p, i) => {
@@ -690,6 +734,18 @@ function createGD(packs) {
       });
       return hands;
     };
+    // Flattened in the same relative order as the solver's proposal.
+    draw.accepts = (hidden) => {
+      for (let r = 0; r < 3; r++) {
+        const seat = (s.cur + 1 + r) % 4;
+        for (let c = 0; c < 54; c++) {
+          const free = hidden[r * 54 + c] - known[seat][c];
+          if (free < 0 || (free > 0 && priority(c) > limit[seat])) return false;
+        }
+      }
+      return true;
+    };
+    return draw;
   }
   function expandHand(counts) {
     const hand = [];
@@ -766,7 +822,31 @@ function createGD(packs) {
     if (s.phase !== 1 && !returning) return null;
     const draw = sampleDeals(s, trace),
       x = observation(s, trace);
-    const late = s.counts.reduce((a, b) => a + b) - (move?.[2].length || 0) < 24;
+    // Choose the method once for the position, including passes. A legal
+    // move can remove at most ten cards. Only positions with 24–33 remaining
+    // can straddle the rollout boundary. Use the public legal menu, never
+    // information from an opponent's hand, and preserve the paired RNG stream.
+    const total = s.counts.reduce((a, b) => a + b, 0);
+    const boundary = total >= 24 && total <= 33;
+    const before = !move && !raw && s.phase === 1;
+    let late = total < 24,
+      basis;
+    if (boundary || before) {
+      const legal = simulationAt(s, trace, sampleDeals(s, trace)()).options();
+      if (boundary) late = legal.some((m) => total - m[2].length < 24);
+      if (before) {
+        // The same forced action must give the same EV on either side.
+        // If we can go out first, quote that achievable result explicitly.
+        const finish = !s.out.length && legal.find((m) => m[2].length === s.hand.length);
+        if (finish) {
+          move = finish;
+          basis = 'finish';
+        } else if (legal.length === 1) {
+          move = legal[0];
+          basis = 'forced';
+        }
+      }
+    }
     const n = late ? 24 : 32;
     const prob = [0, 0, 0, 0, 0, 0];
     let order = s.out;
@@ -813,7 +893,15 @@ function createGD(packs) {
         s.counts.reduce((a, b) => a + b),
       );
     const ev = prob.reduce((v, p, k) => v + p * levels[k], 0);
-    return { ev, win: prob[3] + prob[4] + prob[5], sweep: prob[5], prob, n, late };
+    return {
+      ev,
+      win: prob[3] + prob[4] + prob[5],
+      sweep: prob[5],
+      prob,
+      n,
+      late,
+      ...(basis ? { basis } : {}),
+    };
   }
   // Construct an actual example cover. Use the rules engine to pick physical cards for each lead.
   function groupHand(cards, level, target) {
