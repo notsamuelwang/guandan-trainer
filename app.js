@@ -377,16 +377,27 @@ function face(c, lv, i) {
         `data-i="${i}" aria-label="${cardName(c)}${wild ? ' wild' : ''}" aria-pressed="${selected.includes(i)}"`,
       );
 }
+// The same order applies within every rank, including the level heart.
+// Reverse only the rank columns. Never reorder a rules-engine move in place.
+const suitPriority = [3, 2, 1, 0]; // indexed by ♠ ♥ ♣ ♦
+const bySuit = (a, b) => suitPriority[a % 4] - suitPriority[b % 4];
+function displayCards(cards) {
+  const groups = new Map();
+  for (const card of cards) {
+    const rank = rk(card);
+    if (!groups.has(rank)) groups.set(rank, []);
+    groups.get(rank).push(card);
+  }
+  return Array.from(groups.values()).flatMap((group) => group.sort(bySuit));
+}
 const mini = (cs, lv) =>
-  `<span class="mini ${cs.length > 6 ? 'many' : ''}">${cs.map((c) => face(c, lv)).join('')}</span>`;
+  `<span class="mini ${cs.length > 6 ? 'many' : ''}">${displayCards(cs)
+    .map((c) => face(c, lv))
+    .join('')}</span>`;
 function sorted(s) {
   const strength = (c) => (rk(c) === s.level ? 12.5 : rk(c));
   const sign = sortBy === 'asc' ? 1 : -1;
-  // Top to bottom: diamonds, clubs, hearts, spades. Keep the marked wild at the foot.
-  const suitOrder = (c) => (c === s.level * 4 + 1 ? 4 : 3 - (c % 4));
-  return [...s.hand].sort(
-    (a, b) => sign * (strength(a) - strength(b)) || suitOrder(a) - suitOrder(b),
-  );
+  return [...s.hand].sort((a, b) => sign * (strength(a) - strength(b)) || bySuit(a, b));
 }
 function sortControl() {
   const label = sortNames[sortBy];
@@ -456,6 +467,7 @@ function saveGame() {
     elapsed: Date.now() - attempt.start,
     hints: attempt.hints,
     retryAt: attempt.retryAt,
+    undone: attempt.undone,
     showGift: attempt.showGift,
   });
 }
@@ -477,6 +489,7 @@ function beginHand(game, base) {
     id: base?.id || Date.now() + '-' + seed(),
     hints: base?.hints || 0,
     retryAt: base?.retryAt,
+    undone: base?.undone || [],
     showGift: !!base?.showGift,
   };
   notes = base?.notes || [];
@@ -721,28 +734,101 @@ function pickLabel(f) {
     return f.note.search === 'policy' ? 'Network pick' : 'Search pick';
   return 'Coach pick';
 }
+// Show the pair alongside the triple so e.g. 666JJ and 666AA are distinct.
+function playName(m, level) {
+  if (m[0] !== 4) return desc(m, level);
+  const triple = m[1] === 13 ? level : m[1];
+  const pair = m[2].find((c) => c !== level * 4 + 1 && rk(c) !== triple);
+  return pair == null ? desc(m, level) : ranks[triple] + ' full of ' + ranks[rk(pair)];
+}
+const forecastPage = 5;
+function forecastRows(f, compare) {
+  const { ranked, move, value, selected } = f;
+  const find = (m) => m && ranked.find((x) => same(x.m, m));
+  const order = [move, compare, find(value?.baseline)];
+  for (const item of f.attempts || []) order.push(find(item.note.m));
+  order.push(
+    ranked.find((r) => !r.m[0]),
+    ...ranked,
+  );
+  const visible = [...new Set(order.filter(Boolean))].slice(0, f.forecastLimit || forecastPage);
+  if (!visible.includes(selected)) visible[visible.length - 1] = selected;
+  return visible;
+}
+function forecastNumbers(v) {
+  return v ? [evNum(v.ev), chance(v.win), chance(v.sweep)] : ['…', '…', '…'];
+}
+// Additional forecasts fill in after the review has painted. Share work
+// across selections and stop scheduling as soon as this table is replaced.
+const loadingForecasts = new WeakMap();
+async function fillForecasts(f, body) {
+  if (!body) return;
+  for (const tr of body.querySelectorAll('tr[aria-busy]')) {
+    if (!body.isConnected || feedback !== f) return;
+    const choice = f.ranked[Number(tr.dataset.index)];
+    if (!choice.outlook) {
+      let pending = loadingForecasts.get(choice);
+      if (!pending) {
+        pending = GD.previewAction(f.s, f.trace, choice.m, false);
+        if (pending) loadingForecasts.set(choice, pending);
+      }
+      const data = pending ? await pending : null;
+      if (!data) await new Promise(requestAnimationFrame);
+      if (!body.isConnected || feedback !== f) return;
+      choice.outlook ??= data?.outlook || GD.estimate(f.s, f.trace, choice.m);
+      if (data?.groups) choice.groups ??= data.groups;
+    }
+    const labels = forecastNumbers(choice.outlook);
+    tr.querySelectorAll('td b').forEach((cell, i) => {
+      cell.innerHTML = labels[i];
+    });
+    tr.removeAttribute('aria-busy');
+  }
+}
 function compareValues(f, compare) {
-  const { s, move, selected, best, value } = f;
-  const choices = [...new Set([move, compare, selected].filter(Boolean))];
-  const line = (
-    label,
-    v,
-    active = false,
-  ) => `<tr class="${active ? 'afterEV' : ''}"><th scope="row">${label}</th>
-    <td><b>${evNum(v.ev)}</b></td><td><b>${chance(v.win)}</b></td><td><b>${chance(v.sweep)}</b></td></tr>`;
-  for (const c of choices)
-    c.outlook ??=
-      value?.baseline && same(c.m, value.baseline) ? value : GD.estimate(s, f.trace, c.m);
+  const { s, move, selected, best, value, ranked } = f;
+  const choices = forecastRows(f, compare);
+  for (const choice of choices) {
+    if (value?.baseline && same(choice.m, value.baseline)) choice.outlook ??= value;
+    if (choice === move || choice === best || choice === compare || choice === selected)
+      choice.outlook ??= GD.estimate(s, f.trace, choice.m);
+  }
+  const label = (c) => playName(c.m, s.level);
+  const line = (c) => {
+    const i = ranked.indexOf(c),
+      active = c === selected;
+    const cards = displayCards(c.m[2]).map(cardName).join(' ');
+    const duplicate = choices.some((other) => other !== c && label(c) === label(other));
+    const wild = c.m[2].includes(s.level * 4 + 1) && c.m[0] > 1 && c.m[0] !== 11;
+    const text =
+      esc(label(c)) +
+      (wild ? ' <span class="wildMark">配</span>' : '') +
+      (duplicate ? `<small>${esc(cards)}</small>` : '') +
+      (value?.baseline && c !== best && same(c.m, value.baseline)
+        ? `<small>${value.basis === 'finish' ? 'Go out' : 'Network pick'}</small>`
+        : '');
+    return `<tr class="forecastMove${active ? ' afterEV' : ''}" data-index="${i}" ${c.outlook ? '' : 'aria-busy="true"'}>
+     <th scope="row">${btn('forecast:' + i, text, 'forecastPick', `aria-pressed="${active}" title="${esc(cards || label(c))}"`)}</th>
+     ${forecastNumbers(c.outlook)
+       .map((v) => `<td><b>${v}</b></td>`)
+       .join('')}</tr>`;
+  };
   const prediction = selected.outlook;
   const reference = best.outlook;
-  const name = (c) => desc(c.m, s.level);
   const anchor = value?.baseline && choices.find((c) => same(c.m, value.baseline));
   const progress = f.game ? GD.expectedProgress(s, prediction.prob) : null;
-  return `<div class="forecast"><table aria-label="Expected results for your team">
+  const remaining = ranked.length - choices.length;
+  const more =
+    ranked.length > forecastPage
+      ? `<div class="forecastMore">
+    ${remaining ? btn('moreForecasts', 'Show ' + Math.min(forecastPage, remaining) + ' more', 'thin') : ''}
+    ${choices.length > forecastPage ? btn('fewerForecasts', 'Show fewer', 'thin') : ''}
+    <small>${choices.length} of ${ranked.length}</small></div>`
+      : '';
+  return `<div class="forecast"><div class="forecastScroll"><table aria-label="Expected results for your team">
     <thead><tr><th>${reference.late ? reference.n + ' simulated deals' : 'Hand forecast'}</th><th>EV</th><th>Win</th><th>1–2</th></tr></thead>
-    <tbody>${value && !anchor ? line(value.basis === 'policy' ? 'Network · ' + esc(desc(value.baseline, s.level)) : value.basis === 'finish' ? 'If you go out' : 'Only move', value) : ''}
-    ${choices.map((c) => line(esc(name(c)), c.outlook, c === selected)).join('')}</tbody>
-    </table>
+    <tbody>${choices.map(line).join('')}</tbody>
+    </table></div>${more}
     ${value && anchor !== best ? `<div class="row change"><span>${value.basis === 'finish' ? 'EV vs going out' : 'EV vs network pick'}</span><b>${evDiff(prediction.ev, value.ev)} levels</b></div>` : ''}
     ${selected !== best ? `<div class="row change"><span>EV vs ${pickLabel(f).toLowerCase()}</span><b>${evDiff(prediction.ev, reference.ev)} levels</b></div>` : ''}
     ${progress == null ? '' : `<div class="row change"><span>Level lead change · capped at A</span><b>${evNum(progress)}</b></div>`}
@@ -1827,9 +1913,10 @@ function showFeedback() {
     ? `<div class="split">${btn('fork', 'Play from here', 'secondary')}${btn('backReview', 'Back to review', 'primary')}</div>`
     : `<div class="row coachButtons">${series ? btn('fork', 'Play it out', 'secondary') : canUndo(f) ? btn('undoMove', ic('undo') + 'Undo', 'secondary', 'aria-label="Undo my move"') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
- <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
+ <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? (f.attempts ? 'Review' : 'Decision review') : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
+ ${attemptTabs(f)}
  <div class="box stack"><div class="row">${scoreLabel(n.gap, n.check)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
- <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + (s.last[0] === 1 ? '' : ' · ' + s.last[2].map(cardName).join(' ')) : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
+ <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + (s.last[0] === 1 ? '' : ' · ' + displayCards(s.last[2]).map(cardName).join(' ')) : n.search === 'lead' ? 'Free lead · Bomb search · 32 deals' : 'Free lead'}${n.search === 'finish' ? ' · Finish search · 32 deals' : ''}</small>
  <p>${!s.phase ? receivedText(s) + ' ' : ''}${explain(f)}</p></div>
  <div><small>${s.phase ? 'Tap a play' : 'Tap a return'} to compare forecasts.</small>
  ${block(move, (s.phase ? 'Your play' : 'Your return') + (single ? ' · Coach pick' : ''))}${compare ? block(compare, single ? 'Alternative' : pickLabel(f)) : ''}</div>
@@ -1846,6 +1933,8 @@ function showFeedback() {
      : ''
  }
  </div>${slot}</main>`;
+  const body = app.querySelector('.forecast tbody');
+  requestAnimationFrame(() => fillForecasts(f, body));
 }
 function canUndo(f) {
   const note = f?.note;
@@ -1867,6 +1956,11 @@ function undoDecision() {
   const restored = new Table({ ...table.save(), log: table.log.slice(0, note.at) });
   if (restored.s.cur !== me || restored.s.phase !== (note.m[0] === 11 ? 0 : 1)) return;
   clearTimeout(timer);
+  (attempt.undone ??= []).push({
+    note,
+    trick: restored.s.trick,
+    line: table.log.slice(handStart(), note.at),
+  });
   table = restored;
   notes = notes.slice(0, -1);
   attempt.retryAt = note.at;
@@ -1901,6 +1995,7 @@ function finishHand() {
     round: s.round,
     lv: s.level,
     notes,
+    ...(attempt.undone?.length && { undone: finishedUndos() }),
     gain: win ? r.gain : -r.gain,
     order: r.order,
     out: s.out,
@@ -1926,6 +2021,67 @@ function finishHand() {
   fx('end');
   summary(rec, true);
 }
+// The final move log drives replay. Keep earlier attempts alongside it for
+// review, without putting them in the list used for accuracy or live badges.
+function finishedUndos() {
+  const base = handStart();
+  return (attempt.undone || []).map(({ note, trick, line }) => {
+    // A second rewind can change the position that led to a previous undo.
+    // Only that case needs an independent prefix in the finished record.
+    const matched =
+      notes.some((n) => n.at === note.at) &&
+      line.every((m, i) => table.log[base + i] && same(m, table.log[base + i]));
+    return matched ? { note, trick } : { note, trick, line };
+  });
+}
+function attemptsAt(rec, i) {
+  const final = rec.notes[i];
+  const earlier = (rec.undone || []).flatMap(({ note, line, trick }, j) =>
+    !line && note.at === final.at ? [{ note, action: 'undone:' + j, trick }] : [],
+  );
+  return [...earlier, { note: final, action: 'review:' + i }];
+}
+function attemptLabel(i, total) {
+  if (i === total - 1) return 'Played';
+  return total === 2 ? 'Before undo' : 'Undo ' + (i + 1);
+}
+function decisionRows(rec) {
+  const rows = rec.notes.map((n, i) => {
+    const items = attemptsAt(rec, i);
+    const title = 'Decision ' + (i + 1);
+    if (items.length === 1)
+      return row(
+        'review:' + i,
+        '',
+        desc(n.m, rec.lv),
+        title + ' · ' + topics[n.tag][0] + (n.hint ? ' · Hint' : n.retry ? ' · Retry' : ''),
+        scoreLabel(n.gap, n.check),
+      );
+    const turn = n.m[0] === 11 ? 'Tribute return' : 'Trick ' + (items[0].trick + 1);
+    return `<div class="retriedDecision"><div class="retryHeading">${ic('undo')}${title} · ${turn}</div>
+      ${items.map(({ note, action }, j) => row(action, '', playName(note.m, rec.lv), attemptLabel(j, items.length) + (note.hint ? ' · Hint' : ''), scoreLabel(note.gap, note.check))).join('')}</div>`;
+  });
+  (rec.undone || []).forEach(({ note, trick, line }, j) => {
+    if (!line) return;
+    const turn = note.m[0] === 11 ? 'Tribute return' : 'Trick ' + (trick + 1);
+    rows.push(
+      row(
+        'undone:' + j,
+        'undo',
+        playName(note.m, rec.lv),
+        'Before undo · ' + turn + ' · Earlier line',
+        scoreLabel(note.gap, note.check),
+      ),
+    );
+  });
+  return rows.join('') || '<p>No graded decisions this hand.</p>';
+}
+function attemptTabs(f) {
+  if (!f.attempts?.length) return '';
+  if (f.attempts.length === 1) return '<small class="gold">Before undo · Earlier line</small>';
+  return `<div class="attemptTabs" role="group" aria-label="Review attempts">${f.attempts.map(({ note, action }, i) => btn(action, medal(noteRating(note)) + attemptLabel(i, f.attempts.length), '', `aria-pressed="${note === f.note}"`)).join('')}</div>`;
+}
+
 function summary(rec, live = false) {
   clearTimeout(timer);
   review = rec;
@@ -1959,19 +2115,35 @@ function summary(rec, live = false) {
  <h1>${title}</h1>
  ${rec.key ? '' : `<div class="box stack"><div class="row"><b class="gold">${win ? '+' : ''}${gain} team levels</b><b>${accuracy(ns.filter(unassisted))} accuracy</b></div><div class="order">${order.map((p, i) => `<div><small>${rec.out.length === 2 && i >= 2 ? 'Tied' : orderTitles[i]}</small><strong class="${rel(p, m) % 2 ? '' : 'gold'}">${who(p, m)}</strong></div>`).join('')}</div>${full ? `<div class="line"><p>Us · ${ranks[levels[0]]} &nbsp; Them · ${ranks[levels[1]]}</p>${rec.reset ? '<p>Three missed attempts at Ace. Level reset to 2.</p>' : ''}</div>` : ''}</div>`}
  ${rec.practice ? btn('returnBranch', 'Return to decision', 'primary') : ''}${!rec.key ? btn('replay', ic('history') + 'Replay hand', 'secondary') : ''}${again ? btn(again, again === 'nextHand' ? 'Next hand' : 'Deal again', 'primary') : ''}
- <section class="box"><h3>Decision review</h3>${ns.map((n, i) => row('review:' + i, '', desc(n.m, rec.lv), 'Decision ' + (i + 1) + ' · ' + topics[n.tag][0] + (n.hint ? ' · Hint' : n.retry ? ' · Retry' : ''), scoreLabel(n.gap, n.check))).join('') || '<p>No graded decisions this hand.</p>'}</section>
+ <section class="box decisions"><h3>Decision review</h3>${rec.undone?.length ? '<small>Undone moves and retries are excluded from accuracy.</small>' : ''}${decisionRows(rec)}</section>
  ${btn(live ? 'tab:play' : 'tab:history', live ? 'Back to Play' : 'Back to History', 'secondary')}</main>`;
   window.scrollTo(0, 0);
 }
-function openReview(i) {
-  const n = review.notes[i];
+function openReview(i, undone = false) {
+  const prior = undone ? review.undone?.[i] : null;
+  const n = undone ? prior?.note : review.notes[i];
+  if (!n) return;
+  const index = prior ? review.notes.findIndex((note) => note.at === n.at) : i;
+  const items = prior?.line ? [{ note: n }] : attemptsAt(review, index);
   series = null;
   table = review.key
     ? puzzleTable(review.key)
-    : new Table({ ...review.data, log: review.data.log.slice(0, n.at) });
+    : new Table({
+        ...review.data,
+        log: prior?.line
+          ? review.data.log.slice(0, review.data.log.lastIndexOf(null) + 1).concat(prior.line)
+          : review.data.log.slice(0, n.at),
+      });
   me = table.s.cur;
   const f = analyze(table, n.m, true, n);
-  feedback = { ...f, note: n, selected: f.move, rec: review, key: review.key };
+  feedback = {
+    ...f,
+    note: n,
+    selected: f.move,
+    rec: review,
+    key: review.key,
+    attempts: prior || items.length > 1 ? items : null,
+  };
   showFeedback();
   window.scrollTo(0, 0);
 }
@@ -2223,6 +2395,17 @@ const validMove = (m) =>
   Array.isArray(m[2]) &&
   m[2].length <= 10 &&
   m[2].every((c) => Number.isInteger(c) && c >= 0 && c < 54);
+function validNote(n) {
+  return (
+    n &&
+    validMove(n.m) &&
+    validMove(n.b) &&
+    Number.isInteger(n.at) &&
+    [...keys, 'shape', 'tribute'].includes(n.tag) &&
+    Number.isFinite(n.gap) &&
+    Number.isFinite(n.ms)
+  );
+}
 function validRecord(r) {
   return (
     typeof r?.id === 'string' &&
@@ -2233,16 +2416,23 @@ function validRecord(r) {
     r.lv >= 0 &&
     r.lv < 13 &&
     Array.isArray(r.notes) &&
-    r.notes.every(
-      (n) =>
-        n &&
-        validMove(n.m) &&
-        validMove(n.b) &&
-        Number.isInteger(n.at) &&
-        [...keys, 'shape', 'tribute'].includes(n.tag) &&
-        Number.isFinite(n.gap) &&
-        Number.isFinite(n.ms),
-    ) &&
+    r.notes.every(validNote) &&
+    (r.undone === undefined ||
+      (r.type !== 'puzzle' &&
+        Array.isArray(r.undone) &&
+        r.undone.every(
+          (item) =>
+            item &&
+            validNote(item.note) &&
+            Number.isInteger(item.trick) &&
+            item.trick >= 0 &&
+            (item.line === undefined
+              ? r.notes.some((n) => n.at === item.note.at)
+              : Array.isArray(item.line) &&
+                item.line.every(validMove) &&
+                Array.isArray(r.data?.log) &&
+                item.line.length + r.data.log.lastIndexOf(null) + 1 === item.note.at),
+        ))) &&
     (r.type === 'puzzle'
       ? allIDs.includes(r.key) && r.notes.length === 1
       : !r.key &&
@@ -2650,6 +2840,35 @@ async function dispatch(action) {
     case 'copyDebug':
       if (view === 'feedback' && feedback) await copyDebug(feedback);
       break;
+    case 'moreForecasts':
+    case 'fewerForecasts':
+    case 'forecast': {
+      if (view !== 'feedback' || !feedback) break;
+      const f = feedback;
+      const pane = app.querySelector('.forecastScroll');
+      const prev = pane.scrollTop,
+        height = pane.scrollHeight;
+      const keep = app.querySelector('.forecast').getBoundingClientRect().top;
+      const scroll = app.querySelector('.choiceList')?.scrollTop || 0;
+      f.expand = $('alternates')?.open;
+      if (a === 'forecast') f.selected = f.ranked[Number(v)];
+      else
+        f.forecastLimit =
+          a === 'moreForecasts' ? (f.forecastLimit || forecastPage) + forecastPage : forecastPage;
+      showFeedback();
+      const next = app.querySelector('.forecastScroll');
+      next.scrollTop =
+        a === 'forecast' ? prev : a === 'moreForecasts' ? Math.max(0, height - 64) : 0;
+      const list = app.querySelector('.choiceList');
+      if (list) list.scrollTop = scroll;
+      // Leave the newly revealed rows and comparison above the sticky controls.
+      const box = app.querySelector('.forecast').getBoundingClientRect();
+      const bottom = app.querySelector('.coachButtons')?.getBoundingClientRect().top ?? innerHeight;
+      const target =
+        a === 'moreForecasts' ? Math.max(12, Math.min(keep, bottom - box.height - 12)) : keep;
+      window.scrollBy(0, box.top - target);
+      break;
+    }
     case 'moreChoices': {
       const scroll = document.querySelector('.choiceList').scrollTop;
       feedback.expand = true;
@@ -2663,6 +2882,10 @@ async function dispatch(action) {
       feedback.expand = $('alternates')?.open;
       feedback.selected = feedback.ranked[v];
       showFeedback();
+      const pane = app.querySelector('.forecastScroll');
+      const active = pane.querySelector('.afterEV');
+      if (active && active.offsetTop + active.offsetHeight > pane.clientHeight)
+        pane.scrollTop = active.offsetTop - pane.clientHeight / 2;
       if (feedback.expand) {
         document.querySelector('.choiceList').scrollTop = feedback.scroll;
         document.querySelector('.forecast').scrollIntoView({ block: 'center' });
@@ -2751,6 +2974,9 @@ async function dispatch(action) {
       scrollTo(0, y);
       break;
     }
+    case 'undone':
+      openReview(+v, true);
+      break;
     case 'review':
       openReview(+v);
       break;
@@ -2875,7 +3101,9 @@ document.addEventListener('pointermove', (e) => {
 for (let name of ['pointerup', 'pointercancel'])
   document.addEventListener(name, () => (drag = null));
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-act]');
+  const b =
+    e.target.closest('button[data-act]') ||
+    e.target.closest('tr.forecastMove')?.querySelector('button');
   if (!b || b.disabled || (b.hasAttribute('data-i') && e.detail)) return;
   const a = b.dataset.act;
   if (!['toggle:sound', 'play', 'pass'].includes(a)) fx();

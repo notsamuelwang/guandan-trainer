@@ -2733,7 +2733,7 @@ dialog .switch button {
   color: var(--mild);
   font-size: 13px;
 }
-.forecast .change:first-of-type {
+.forecastScroll + .change {
   border-top: 1px solid var(--stroke);
 }
 .after .rankPiles {
@@ -3159,4 +3159,145 @@ dialog .switch button {
 .moveBadge.returnBadge .medal {
   width: 28px;
   height: 28px;
+}
+
+/* Compare several plays in place, including on a narrow phone. */
+.forecastScroll {
+  position: relative;
+  max-height: min(56dvh, 430px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.forecast .forecastScroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #0c3632;
+}
+.forecastMove {
+  cursor: pointer;
+  border-top: 1px solid #c2e8db13;
+}
+.forecastMove td {
+  white-space: nowrap;
+}
+.forecastMove th:first-child {
+  padding-block: 0;
+  padding-right: 0;
+}
+.forecastPick {
+  display: block;
+  width: 100%;
+  text-align: left;
+  line-height: 1.2;
+  min-height: 37px;
+  border-radius: 5px;
+  padding: 5px 0;
+  font-weight: 600;
+}
+.forecastPick small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.35;
+  font-weight: 500;
+  color: var(--mild);
+}
+.forecastPick .wildMark {
+  font-size: 0.8em;
+  line-height: 1;
+  color: #ffae79;
+}
+.forecastMove[aria-busy] td {
+  color: var(--mild);
+}
+.forecastMove:focus-within {
+  background: #fff6cd15;
+}
+@media (hover: hover) {
+  .forecastMove:hover {
+    background: #fff6cd15;
+  }
+}
+.forecastMore {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 9px;
+  border-block: 1px solid var(--stroke);
+}
+.forecastMore .thin {
+  font-size: 13px;
+  padding: 3px 0;
+  min-height: 36px;
+}
+.forecastMore small {
+  font-size: 12px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.decisions > h3 {
+  margin-bottom: 6px;
+}
+.retriedDecision {
+  margin: 10px -5px;
+  padding: 10px 10px 0;
+  border-radius: 13px;
+  background: #ffffff08;
+  border: 1px solid var(--stroke);
+}
+.retryHeading {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--gold);
+  font-size: 13px;
+  font-weight: 700;
+}
+.retryHeading .icon {
+  width: 15px;
+  height: 15px;
+}
+.retriedDecision .listing {
+  padding-block: 10px;
+  gap: 7px;
+}
+.retriedDecision .grade {
+  font-size: 14px;
+}
+.attemptTabs {
+  display: flex;
+  gap: 4px;
+  border: 1px solid var(--stroke);
+  background: #052c29ab;
+  padding: 4px;
+  border-radius: 14px;
+  overflow: auto;
+}
+.attemptTabs button {
+  flex: 1 0 auto;
+  font-size: 14px;
+  color: var(--mild);
+  border-radius: 10px;
+  min-height: 39px;
+  padding: 6px 10px;
+  gap: 7px;
+}
+.attemptTabs button[aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--ivory);
+}
+@media (max-width: 380px) {
+  .retriedDecision .listing {
+    gap: 4px;
+  }
+  .retriedDecision .grade,
+  .forecastMore .thin {
+    font-size: 12px;
+  }
+  .forecastMore {
+    gap: 10px;
+  }
+  .attemptTabs button {
+    font-size: 13px;
+  }
 }
