@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 220">
+<defs>
+ <linearGradient id="ivory" x2=".23" y2="1"><stop stop-color="#fffef0"/><stop offset=".72" stop-color="#fff3d9"/><stop offset="1" stop-color="#e1c490"/></linearGradient>
+ <linearGradient id="ink" x2=".4" y2="1"><stop stop-color="#174840"/><stop offset="1" stop-color="#031e22"/></linearGradient>
+ <radialGradient id="sun"><stop stop-color="#ffdb86" stop-opacity=".6"/><stop offset="1" stop-color="#ffe28c" stop-opacity="0"/></radialGradient>
+ <filter id="shade" x="-60%" y="-50%" width="220%" height="220%"><feDropShadow dx="1" dy="5" stdDeviation="4" flood-color="#031611" flood-opacity=".55"/></filter>
+ <g id="card"><rect x="-52" y="0" width="104" height="146" rx="9" fill="url(#ivory)" stroke="#fffde3" stroke-width="1.6"/><rect x="-47" y="5" width="94" height="136" rx="6" stroke="#cd9c54" stroke-width=".9" fill="none"/></g>
+ <path id="ace" fill-rule="evenodd" d="M-44 29v-1l2-1 7-17h2l7 17 2 1v1h-9v-1l2-1-1.7-4.5h-7l-1.6 4.5 2.6 1v1zM-38.9 20.5h5.5l-2.7-7.1z"/>
+ <path id="spade" d="M0-35C-7-23-30-13-30 4C-30 22-9 26-3 12C-4 23-8 29-14 32H14C8 29 4 23 3 12C9 26 30 22 30 4C30-13 7-23 0-35Z"/>
+ <path id="heart" d="M0 32C-11 19-32 3-32-13C-32-34-9-35 0-19C9-35 32-34 32-13C32 3 11 19 0 32Z"/>
+ <path id="club" d="M0-33A15 15 0 0 0-10-6A15 15 0 1 0-3 13Q-4 26-13 32H13Q4 26 3 13A15 15 0 1 0 10-6A15 15 0 0 0 0-33"/>
+ <path id="diamond" d="M0-34L25 0L0 34L-25 0Z"/>
+ <path id="spark" d="M0-12Q1-1 9 0Q1 1 0 12Q-1 1-9 0Q-1-1 0-12" fill="#ffe79d"/>
+ <g id="black"><use href="#card"/><use href="#ace"/><use href="#club" transform="translate(-34 40) scale(.245)"/><use href="#club" transform="translate(0 73)"/></g>
+ <g id="cloud" fill="none" stroke="#ffe3a0" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M0 0H37a6 6 0 1 0-6-6c0 2 1 3 3 3m16 3h66M14-6h8c-1-13 14-18 22-12 8-25 45-16 40 7 9-6 17-2 17 5h21"/><path d="M52-6c-7-17 19-25 22-11 2 9-9 12-11 5M72 6h33"/></g>
+ <g id="plume" fill="none" stroke="#efc271" stroke-width="1.25"><path d="M0-25Q-2-13-11-7Q-25 4-15 12C-8 17-4 6-11 5Q-16 5-14 9M0 5Q-7-3-17-1M0 3Q-7-6-5-13M0 9Q-2 25-6 28"/><path fill="#efc271" stroke="none" d="M-6-1q-5-2-4-7q4 1 4 7M-7-3q-5-6-12-3q6 4 12 3M-3 5q-1-6-7-5q2 4 7 5M-21 1q-6 7 3 12q-4-7-3-12"/></g>
+</defs>
+<ellipse cx="260" cy="114" rx="236" ry="110" fill="url(#sun)"/>
+<g fill="none" stroke="#ffe5a5"><circle cx="260" cy="143" r="134" opacity=".66" stroke-dasharray="1 5"/><circle cx="260" cy="143" r="126" opacity=".53"/></g>
+<use href="#cloud" transform="translate(12 125) scale(.83)" opacity=".87"/><use href="#cloud" transform="translate(508 125) scale(-.83 .83)" opacity=".87"/>
+<use href="#spark" transform="translate(108 53)"/><use href="#spark" transform="translate(134 40) scale(.58)"/><use href="#spark" transform="translate(383 51)"/><use href="#spark" transform="translate(425 81) scale(.52)"/>
+<g fill="#092626" filter="url(#shade)" transform="translate(260 29)">
+<g transform="rotate(36 0 213)"><use href="#card"/><use href="#ace" transform="translate(68)"/><use href="#club" transform="translate(34 40) scale(.245)"/><use href="#club" transform="translate(0 73)"/></g><use href="#black" transform="rotate(-36 0 213)"/>
+<g transform="rotate(18 0 213)" fill="#c6392c"><use href="#card"/><use href="#ace" transform="translate(68)"/><use href="#diamond" transform="translate(34 40) scale(.25)"/><use href="#diamond" transform="translate(0 73)"/></g>
+<g transform="rotate(-18 0 213)" fill="#c6392c"><use href="#card"/><use href="#ace"/><use href="#heart" transform="translate(-34 40) scale(.25)"/><use href="#heart" transform="translate(0 73)"/></g>
+<use href="#card"/><use href="#ace"/><use href="#spade" transform="translate(-34 40) scale(.25)"/>
+<g transform="translate(0 146) rotate(180)"><use href="#ace"/><use href="#spade" transform="translate(-34 40) scale(.25)"/></g>
+<g transform="translate(0 73) scale(1.15)"><use href="#spade" fill="url(#ink)" stroke="#b08340" stroke-width="1.1"/><use href="#plume"/><use href="#plume" transform="scale(-1 1)"/><use href="#spark" transform="translate(0 0) scale(.66)"/></g></g>
+</svg>
