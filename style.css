@@ -1008,10 +1008,22 @@ details p {
 .card.joker:not(.red) {
   color: #121619;
 }
+.jokerDragon {
+  position: absolute;
+  color: inherit;
+  width: 49%;
+  right: 3%;
+  top: 11%;
+  height: 78%;
+  pointer-events: none;
+}
 .card .jokerWord {
+  position: absolute;
+  left: 3%;
+  top: 3%;
   display: grid;
-  width: 100%;
-  height: 96%;
+  width: 40%;
+  height: 94%;
   flex: none;
   container-type: size;
   grid-template-rows: repeat(5, minmax(0, 1fr));
@@ -1021,7 +1033,7 @@ details p {
 }
 .jokerWord em {
   font:
-    900 min(21cqh, 82cqw) / 1 Georgia,
+    900 min(21cqh, 116cqw) / 1 Georgia,
     serif;
   color: inherit;
   text-shadow: none;
@@ -1594,13 +1606,10 @@ meter::-moz-meter-bar {
   align-items: flex-start;
   overflow: hidden;
 }
-.pile .jokerWord {
-  height: 100%;
-}
 /* A second copy covers the bottom of the first, leaving J and O visible. */
 .pile > .joker:not(:last-child) .jokerWord,
 .pile > button:not(:last-child) .jokerWord {
-  height: 250%;
+  height: 235%;
 }
 .pile > .card:last-child > span::after,
 .pile > button:last-child > .card > span::after {
@@ -2880,5 +2889,210 @@ dialog .switch button {
   }
   .lobby .aces {
     width: min(95%, 33vh);
+  }
+}
+
+/* High cards outside the viewing seat, next to the level in compact layouts. */
+.felt:has(.highCounts) .lv {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  left: 23px;
+  top: 15px;
+}
+.felt:has(.highCounts) .lv b {
+  font-size: 20px;
+}
+.highCounts {
+  position: absolute;
+  top: 46px;
+  left: 22px;
+  width: 54px;
+  padding: 5px;
+  display: grid;
+  gap: 3px;
+  border: 1px solid #efe4ab38;
+  border-radius: 11px;
+  background: #042623a8;
+  color: #fffae7;
+  font-variant-numeric: tabular-nums;
+  z-index: 1;
+}
+.rankTally {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: clamp(16px, 4.6cqh, 21px);
+  gap: 3px;
+  padding-right: 2px;
+}
+.rankTally b {
+  width: 21px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  font:
+    bold 14px/1 Georgia,
+    serif;
+  color: #12302b;
+  background: var(--gold);
+}
+.rankTally:is([data-rank='12'], [data-rank='13'], [data-rank='14']) b {
+  background: #f9f4e6;
+}
+.rankTally:is([data-rank='13'], [data-rank='14']) b {
+  font-size: 11px;
+  letter-spacing: -0.04em;
+}
+.rankTally[data-rank='14'] b {
+  color: #ba2126;
+}
+.rankTally strong {
+  font-size: 15px;
+  line-height: 1;
+}
+.rankTally.empty {
+  opacity: 0.55;
+}
+.countDetails {
+  border-collapse: collapse;
+  font-size: 15px;
+}
+.countDetails th,
+.countDetails td {
+  text-align: center;
+  padding: 9px 3px;
+  border-bottom: 1px solid var(--stroke);
+}
+.countDetails th:first-child {
+  text-align: left;
+}
+.countDetails thead th {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--mild);
+}
+.countDetails td:last-child,
+.countDetails th:last-child {
+  color: var(--gold);
+  font-weight: 750;
+}
+.countDetails tfoot {
+  font-size: 13px;
+  color: var(--mild);
+}
+@container (height < 375px) {
+  .highCounts {
+    left: 16px;
+    top: 42px;
+    width: 51px;
+    padding: 4px;
+    gap: 2px;
+  }
+  .rankTally {
+    height: clamp(14px, 5.3cqh, 18px);
+  }
+  .rankTally strong {
+    font-size: 14px;
+  }
+}
+@container (height < 325px) {
+  .felt:has(.highCounts) .lv {
+    top: 10px;
+    left: 22px;
+  }
+  .highCounts {
+    top: 34px;
+    left: 15px;
+    width: 80px;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px 5px;
+    padding: 4px;
+    min-height: 0;
+  }
+  .rankTally {
+    height: 15px;
+    gap: 2px;
+    padding: 0;
+  }
+  .rankTally b {
+    font-size: 12px;
+    width: 18px;
+  }
+  .rankTally:is([data-rank='13'], [data-rank='14']) b {
+    font-size: 10px;
+  }
+  .rankTally strong {
+    font-size: 13px;
+  }
+}
+@container (height < 325px) and (width < 435px) {
+  .felt:has(.highCounts) .spot2 {
+    left: 55%;
+    width: 51%;
+  }
+}
+@container (height < 325px) and (width > 545px) {
+  .felt:has(.highCounts) .lv {
+    top: 12px;
+    left: 24px;
+  }
+  .highCounts {
+    top: 11px;
+    left: 98px;
+    grid-template-columns: repeat(4, 1fr);
+    width: 168px;
+    gap: 6px;
+  }
+}
+@container (height < 325px) and (545px < width < 725px) {
+  .highCounts {
+    top: 6px;
+    left: 84px;
+    width: 144px;
+    gap: 3px;
+  }
+}
+@container (width < 345px) {
+  .felt:has(.highCounts) .seat2 {
+    left: 54%;
+  }
+  .felt:has(.highCounts) .lv {
+    left: 18px;
+  }
+}
+@container ((height < 245px) and (width < 546px)) or ((height < 325px) and (width < 345px)) {
+  .highCounts {
+    top: 32px;
+    left: 14px;
+    width: 70px;
+    gap: 2px 4px;
+    padding: 3px;
+  }
+  .rankTally {
+    height: 13px;
+  }
+  .rankTally strong {
+    font-size: 12px;
+  }
+  .rankTally b {
+    width: 16px;
+  }
+}
+.coachButtons {
+  position: sticky;
+  bottom: var(--bottom);
+  z-index: 3;
+  background: linear-gradient(transparent, #062c29 22%);
+  padding: 8px 0 12px;
+}
+.coachButtons .secondary {
+  min-width: 31%;
+}
+@media (max-width: 360px) {
+  .coachButtons button {
+    padding-inline: 10px;
+    gap: 4px;
   }
 }

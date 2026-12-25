@@ -31,6 +31,7 @@ const glyph = {
   chart: 'M4 20v-5M10 20V9M16 20V4M22 20H2',
   link: 'M9 15l6-6M12 6l2-2a4 4 0 0 1 6 6l-3 3M7 11l-3 3a4 4 0 0 0 6 6l2-2',
   pause: 'M8 5v14M16 5v14',
+  undo: 'M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2',
   copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
   save: 'M6 3h12v18l-6-4-6 4z',
   sort: 'M3 5h18M3 12h12M3 19h7',
@@ -115,6 +116,7 @@ let pref = {
   lv: 0,
   mode: 'single',
   coach: true,
+  countHelper: false,
   sound: true,
   touch: true,
   speed: 1500,
@@ -234,7 +236,7 @@ function settings() {
   modal(
     'Settings',
     `<div class="stack"><label class="small">Player name<input id="name" class="field" maxlength="20" value="${esc(pref.name)}"></label>
- <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
+ <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('countHelper', 'Count helper', 'layers', 'Aces, level cards and jokers in other hands') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
  <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
  ${timingPicker('speed', 'Time between bot plays', playDelays)}
  ${timingPicker('passSpeed', 'Time before bot passes', passDelays)}
@@ -253,7 +255,7 @@ function help() {
         ],
         [
           'Ranks and wildcards',
-          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. The orange 配 marks a wild. The big joker has red lettering and the small joker has black lettering.',
+          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. The orange 配 marks a wild. The big joker has red lettering and the small joker has black lettering. Turn on Count helper in Settings to see how many of each high rank the other three players hold in total. Tap the counts for a breakdown.',
         ],
         [
           'Card combinations',
@@ -354,7 +356,7 @@ const redCard = (c) => c === 53 || (c < 52 && c % 2 === 1);
 const jokerWord =
   '<b class="jokerWord" aria-hidden="true">' +
   Array.from('JOKER', (c) => '<em>' + c + '</em>').join('') +
-  '</b>';
+  '</b><svg aria-hidden="true" class="jokerDragon" viewBox="0 0 128 396"><use href="#joker-dragon" width="128" height="396"/></svg>';
 function face(c, lv, i) {
   const red = redCard(c),
     wild = c === lv * 4 + 1,
@@ -450,6 +452,7 @@ function saveGame() {
     id: attempt.id,
     elapsed: Date.now() - attempt.start,
     hints: attempt.hints,
+    retryAt: attempt.retryAt,
     showGift: attempt.showGift,
   });
 }
@@ -470,6 +473,7 @@ function beginHand(game, base) {
     start: Date.now() - (base?.elapsed || 0),
     id: base?.id || Date.now() + '-' + seed(),
     hints: base?.hints || 0,
+    retryAt: base?.retryAt,
     showGift: !!base?.showGift,
   };
   notes = base?.notes || [];
@@ -572,6 +576,63 @@ function seat(s, offset, actor = s.cur) {
     <div class="backs"><i></i><i></i><i></i>${n <= 10 ? '<b>' + (n || '✓') + '</b>' : ''}</div>
     <strong>${seatName(s, p)}</strong>${out >= 0 ? '<small>' + orderTitles[out] + ' out</small>' : ''}</div>`;
 }
+// Count physical cards, including the two copies in each deck pair. Only use
+// the viewing seat's hand and actions up to the displayed point in history.
+function highCounts(s, trace) {
+  const played = trace.flatMap(({ m }) => m[2]);
+  const row = (rank, label, total, match) => {
+    const held = s.hand.filter(match).length,
+      used = played.filter(match).length;
+    return { rank, label, held, used, left: total - held - used };
+  };
+  const high = [...new Set([14, 13, s.level, 12])].map((rank) => {
+    const label =
+      rank === 14
+        ? 'Big joker'
+        : rank === 13
+          ? 'Small joker'
+          : rank === s.level
+            ? 'Level ' + ranks[rank]
+            : 'Ace';
+    return row(rank, label, rank > 12 ? 2 : 8, (c) => rk(c) === rank);
+  });
+  const wild = row(s.level, 'Wild ' + ranks[s.level] + '♥', 2, (c) => c === s.level * 4 + 1);
+  return { high, wild };
+}
+function countHelper(s, trace) {
+  if (!pref.countHelper) return '';
+  const { high } = highCounts(s, trace);
+  const lines = high.map(
+    ({ rank, left }) =>
+      `<span class="rankTally${left ? '' : ' empty'}" data-rank="${rank}"><b>${ranks[rank]}</b><strong>${left}</strong></span>`,
+  );
+  const label = high.map(({ label, left }) => label + ' ' + left).join(', ');
+  return btn(
+    'showCounts',
+    lines.join(''),
+    'highCounts',
+    `aria-label="Count helper. In other hands, ${label}. Show breakdown"`,
+  );
+}
+function countDetails() {
+  if (!pref.countHelper || !['table', 'lookback', 'replay'].includes(view)) return;
+  const frame = view === 'lookback' ? lookback.frames[lookback.pos] : null;
+  const s = frame ? frame.s : current();
+  const { high, wild } = highCounts(s, frame ? table.trace.slice(0, frame.count) : table.trace);
+  const line = ({ label, held, used, left }) =>
+    `<tr><th scope="row">${label}</th><td>${held}</td><td>${used}</td><td>${left}</td></tr>`;
+  modal(
+    'Count helper',
+    `<div class="stack">
+    <p>The numbers on the table show how many cards are left in the other three hands combined, including your partner’s.</p>
+    <table class="countDetails"><thead><tr><th>Rank</th><th>Yours</th><th>Played</th><th>Left</th></tr></thead>
+    <tbody>${high.map(line).join('')}</tbody><tfoot>${line(wild)}</tfoot></table>
+    <small>Each ${ranks[s.level]}♥ counts toward the level total, even when played as another rank.${s.level === 12 ? ' Aces and level cards share one row this hand.' : ''}</small>
+    ${btn('close', 'Done', 'primary')}</div>`,
+    'counts',
+  );
+}
+
 function trickView(s, status, own, trace = table.trace, actor, returned) {
   const t = trace.at(-1)?.t;
   const past = actor == null && t != null && t !== s.trick;
@@ -607,7 +668,7 @@ function trickView(s, status, own, trace = table.trace, actor, returned) {
         : past
           ? 'Last trick'
           : '';
-  return `${[1, 2, 3].map((offset) => seat(s, offset, actor)).join('')}${target}
+  return `${countHelper(s, trace)}${[1, 2, 3].map((offset) => seat(s, offset, actor)).join('')}${target}
     <div class="turn ${own ? 'yours' : ''}" aria-live="polite">${lead ? '<span>' + lead + '</span>' : ''}${status}</div>`;
 }
 const evNum = (v) => (v >= 0.005 ? '+' : v <= -0.005 ? '−' : '') + Math.abs(v).toFixed(2);
@@ -1018,7 +1079,8 @@ function firsts(a) {
     })
     .reverse();
 }
-const graded = (a) => firsts(a).flatMap((r) => r.notes.filter((n) => !n.hint));
+const unassisted = (n) => !n.hint && !n.retry;
+const graded = (a) => firsts(a).flatMap((r) => r.notes.filter(unassisted));
 const accuracy = (ns) => (ns.length ? Math.round(avg(ns.map((n) => points(n.gap)))) + '%' : '—');
 const gradeSymbols = {
   Best: ic('star', true),
@@ -1272,9 +1334,11 @@ function choose(m) {
     gap: Math.round(report.gap * 10000) / 10000,
     ms: Math.max(0, Date.now() - turnStart),
     hint: hinted,
+    retry: attempt.retryAt === table.log.length,
     tag: series ? series.ids[series.at].split('-')[0] : theme(report.s, report.best.m),
   };
   if (note) notes.push(note);
+  delete attempt.retryAt;
   fx(m[0] ? 'play' : 'tap');
   if (series) {
     const key = series.ids[series.at];
@@ -1418,10 +1482,10 @@ function showFeedback() {
     : '';
   const slot = isReview
     ? `<div class="split">${btn('fork', 'Play from here', 'secondary')}${btn('backReview', 'Back to review', 'primary')}</div>`
-    : `<div class="row">${series ? btn('fork', 'Play it out', 'secondary') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
+    : `<div class="row coachButtons">${series ? btn('fork', 'Play it out', 'secondary') : canUndo(f) ? btn('undoMove', ic('undo') + 'Undo', 'secondary', 'aria-label="Undo my move"') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
- <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
+ <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
  <div><small>${s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</small>
  <p>${explain(f)}</p></div>
  <div><small>Tap a play to compare forecasts.</small>
@@ -1440,6 +1504,34 @@ function showFeedback() {
  }
  </div>${slot}</main>`;
 }
+function canUndo(f) {
+  const note = f?.note;
+  return (
+    !series &&
+    !f?.rec &&
+    !!note &&
+    note === notes.at(-1) &&
+    note.at >= handStart() &&
+    note.at < table.log.length &&
+    same(table.log[note.at], note.m)
+  );
+}
+function undoDecision() {
+  if (view !== 'feedback' || !canUndo(feedback)) return;
+  const { note } = feedback;
+  // Restore from the original deal to just before the decision, including
+  // earlier hands and tribute. Later replies belong to the discarded line.
+  const restored = new Table({ ...table.save(), log: table.log.slice(0, note.at) });
+  if (restored.s.cur !== me || restored.s.phase !== 1) return;
+  clearTimeout(timer);
+  table = restored;
+  notes = notes.slice(0, -1);
+  attempt.retryAt = note.at;
+  fresh();
+  saveGame();
+  run();
+}
+
 function nextDecision() {
   if (feedback?.pausedAt) {
     turnStart += Date.now() - feedback.pausedAt;
@@ -1517,9 +1609,9 @@ function summary(rec, live = false) {
   app.innerHTML = `<main class="page stack">
  <header>${circle('tab:' + (live ? 'play' : 'history'), 'back', 'Back')}<span class="grow">${summaryText}</span>${live ? btn('tab:play', 'Done', 'thin') : ''}</header>
  <h1>${title}</h1>
- ${rec.key ? '' : `<div class="box stack"><div class="row"><b class="gold">${win ? '+' : ''}${gain} team levels</b><b>${accuracy(ns.filter((n) => !n.hint))} accuracy</b></div><div class="order">${order.map((p, i) => `<div><small>${rec.out.length === 2 && i >= 2 ? 'Tied' : orderTitles[i]}</small><strong class="${rel(p, m) % 2 ? '' : 'gold'}">${who(p, m)}</strong></div>`).join('')}</div>${full ? `<div class="line"><p>Us · ${ranks[levels[0]]} &nbsp; Them · ${ranks[levels[1]]}</p>${rec.reset ? '<p>Three missed attempts at Ace. Level reset to 2.</p>' : ''}</div>` : ''}</div>`}
+ ${rec.key ? '' : `<div class="box stack"><div class="row"><b class="gold">${win ? '+' : ''}${gain} team levels</b><b>${accuracy(ns.filter(unassisted))} accuracy</b></div><div class="order">${order.map((p, i) => `<div><small>${rec.out.length === 2 && i >= 2 ? 'Tied' : orderTitles[i]}</small><strong class="${rel(p, m) % 2 ? '' : 'gold'}">${who(p, m)}</strong></div>`).join('')}</div>${full ? `<div class="line"><p>Us · ${ranks[levels[0]]} &nbsp; Them · ${ranks[levels[1]]}</p>${rec.reset ? '<p>Three missed attempts at Ace. Level reset to 2.</p>' : ''}</div>` : ''}</div>`}
  ${rec.practice ? btn('returnBranch', 'Return to decision', 'primary') : ''}${!rec.key ? btn('replay', ic('history') + 'Replay hand', 'secondary') : ''}${again ? btn(again, again === 'nextHand' ? 'Next hand' : 'Deal again', 'primary') : ''}
- <section class="box"><h3>Decision review</h3>${ns.map((n, i) => row('review:' + i, '', desc(n.m, rec.lv), 'Decision ' + (i + 1) + ' · ' + topics[n.tag][0] + (n.hint ? ' · Hint' : ''), scoreLabel(n.gap))).join('') || '<p>No graded decisions this hand.</p>'}</section>
+ <section class="box"><h3>Decision review</h3>${ns.map((n, i) => row('review:' + i, '', desc(n.m, rec.lv), 'Decision ' + (i + 1) + ' · ' + topics[n.tag][0] + (n.hint ? ' · Hint' : n.retry ? ' · Retry' : ''), scoreLabel(n.gap))).join('') || '<p>No graded decisions this hand.</p>'}</section>
  ${btn(live ? 'tab:play' : 'tab:history', live ? 'Back to Play' : 'Back to History', 'secondary')}</main>`;
   window.scrollTo(0, 0);
 }
@@ -1736,8 +1828,9 @@ function profilePage() {
     hs = rs.filter((r) => !r.key),
     n = graded(rs);
   const scores = filtered
-    .filter((r) => r.notes.length)
-    .map((r) => avg(r.notes.map((n) => points(n.gap))));
+    .map((r) => r.notes.filter(unassisted))
+    .filter((ns) => ns.length)
+    .map((ns) => avg(ns.map((n) => points(n.gap))));
   const ys = scores
     .slice(0, 60)
     .map((_, i) => avg(scores.slice(i, i + +windowSize)))
@@ -2112,6 +2205,9 @@ async function dispatch(action) {
     case 'jump':
       seekMove(+v);
       break;
+    case 'showCounts':
+      countDetails();
+      break;
     case 'log':
       logPanel();
       break;
@@ -2185,6 +2281,9 @@ async function dispatch(action) {
         document.querySelector('.choiceList').scrollTop = feedback.scroll;
         document.querySelector('.forecast').scrollIntoView({ block: 'center' });
       }
+      break;
+    case 'undoMove':
+      undoDecision();
       break;
     case 'continue':
       nextDecision();
