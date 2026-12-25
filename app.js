@@ -73,7 +73,11 @@ const ranks = '2 3 4 5 6 7 8 9 10 J Q K A SJ BJ'.split(' '),
     'Return',
   ];
 const sortNames = { asc: 'Increasing', desc: 'Decreasing' };
-const modes = { single: 'Single Hand', full: 'Full Game', puzzle: 'Puzzles' };
+// Keep archived puzzle records available to backups and sync while practice sets are paused.
+const puzzlesEnabled = false;
+const modes = { single: 'Single Hand', full: 'Full Game' };
+if (puzzlesEnabled) modes.puzzle = 'Puzzles';
+const visibleRecords = () => (puzzlesEnabled ? records : records.filter((r) => !r.key));
 const topics = {
   lead: ['Opening leads', 'Find a first play from 27 cards.', 'flag'],
   finish: ['Endgames', 'Plan a route out with nine cards or fewer.', 'trophy'],
@@ -141,7 +145,7 @@ let table,
   turnStart,
   sortBy = pref.sort === 'asc' ? 'asc' : 'desc',
   topic = 'mixed',
-  mode = pref.mode,
+  mode = Object.hasOwn(modes, pref.mode) ? pref.mode : 'single',
   dialogName = '',
   histLimit = 25,
   reviewBoard = false;
@@ -196,7 +200,7 @@ function settings() {
   modal(
     'Settings',
     `<div class="stack"><label class="small">Player name<input id="name" class="field" maxlength="20" value="${esc(pref.name)}"></label>
- <div>${toggle('coach', 'Coach', 'bulb') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
+ <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
  <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
  <div class="stack"><b>Time between bot plays</b>${seg('speed', { 500: '0.5s', 1000: '1s', 1500: '1.5s', 2000: '2s', 3000: '3s' }, pref.speed)}</div>
  ${btn('help', ic('info') + ' How to play', 'secondary')}${btn('close', 'Done', 'primary')}</div>`,
@@ -274,7 +278,7 @@ function lobby() {
       : pick + toggle('coach', 'Coach', 'bulb');
   return `<main class="lobby"><div class="brand"><img src="aces.svg" class="aces" alt=""><h1>Guandan</h1><div class="tag center">Trainer</div></div>
  <div class="panel">${seg('mode', modes, mode)}<div style="margin-top:5px">${opts}</div>${btn('deal', ic('play', true) + (save ? 'Resume ' + (mode === 'full' ? 'game' : 'hand') : mode === 'full' ? 'Start game' : mode === 'puzzle' ? 'Start puzzles' : 'Deal hand'), 'primary wide deal')}</div>
- <div class="center under">${btn('daily', ic('calendar') + 'Daily puzzle')}<i></i>${btn('challenge', ic('trophy') + 'Challenge')}</div></main>`;
+ ${puzzlesEnabled ? `<div class="center under">${btn('daily', ic('calendar') + 'Daily puzzle')}<i></i>${btn('challenge', ic('trophy') + 'Challenge')}</div>` : ''}</main>`;
 }
 function home(to = tab) {
   clearTimeout(timer);
@@ -730,7 +734,7 @@ function board() {
  ${circle('log', 'history', 'Play history')}${circle('settings', 'tune', 'Table settings')}</header>
  <div class="felt">
  <div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>${btn('help', ic('info'), 'info', 'aria-label="Rules"')}
- ${trickView(s, status, own)}
+ ${trickView(s, status, own)}${moveBadge()}
  </div>
  ${tableBar(s, own, canHint)}
  <div class="handBar row"><strong>You <small>· ${s.hand.length}</small></strong><div class="flex">
@@ -852,10 +856,11 @@ const timeLabel = (ts) =>
   });
 const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 const pct = (a) => (a.length ? Math.round(100 * avg(a)) + '%' : '—');
+const needsReview = (gap) => gap >= 0.1;
 const rating = (gap) =>
   gap < 0.0001
     ? ['Best', 'good']
-    : gap < 0.1
+    : !needsReview(gap)
       ? ['Excellent', 'good']
       : gap < 0.27
         ? ['Inaccuracy', 'fair']
@@ -887,9 +892,42 @@ const gradeSymbols = {
   Mistake: '?',
   Blunder: '??',
 };
+const medal = (label) =>
+  `<span aria-hidden="true" class="medal ${label.toLowerCase()}">${gradeSymbols[label]}</span>`;
 function scoreLabel(g) {
   const label = rating(g)[0];
-  return `<span class="grade"><span aria-hidden="true" class="medal ${label.toLowerCase()}">${gradeSymbols[label]}</span>${label}</span>`;
+  return `<span class="grade">${medal(label)}${label}</span>`;
+}
+// A forced play or auto-pass retires the previous grade. Bot actions leave it in place.
+function lastDecision() {
+  if (!pref.coach || series || table.s.phase !== 1) return;
+  const n = notes.at(-1);
+  if (!n) return;
+  const i = table.trace.findLastIndex((e) => e.p === me);
+  if (i >= 0 && n.at === table.log.length - table.trace.length + i) return n;
+}
+function moveBadge() {
+  const n = lastDecision();
+  if (!n) return '';
+  const label = rating(n.gap)[0];
+  return btn(
+    'lastMove',
+    medal(label),
+    'moveBadge',
+    `aria-label="Review your last move, rated ${label}" title="${label} · Review move"`,
+  );
+}
+function reviewLastMove() {
+  if (view !== 'table') return;
+  const note = lastDecision();
+  if (!note) return;
+  clearTimeout(timer);
+  // Recreate the information available at the decision, even after opponents have replied.
+  const copy = new Table({ ...table.save(), log: table.log.slice(0, note.at) });
+  const report = analyze(copy, note.m);
+  feedback = { ...report, note, selected: report.move, pausedAt: Date.now() };
+  showFeedback();
+  window.scrollTo(0, 0);
 }
 function gradeKey() {
   const meaning = [
@@ -901,7 +939,7 @@ function gradeKey() {
   ];
   modal(
     'Coach ratings',
-    `<div class="stack"><p class="small">The coach ranks legal moves from your position. Your grade compares your move with the highest ranked choice.</p>
+    `<div class="stack"><p class="small">The coach ranks legal moves from your position. Tap the symbol on the table to review your last move. The coach pauses play automatically for Inaccuracy, Mistake and Blunder.</p>
     ${[0, 0.05, 0.1, 0.27, 0.58].map((gap, i) => `<div class="row">${scoreLabel(gap)}<small>${meaning[i]}</small></div>`).join('')}
     <p class="small">The hand forecast estimates outcomes separately. The grade is based on the coach’s ranking, so it can differ from the EV change.</p>${btn('close', 'Got it', 'primary')}</div>`,
   );
@@ -1060,7 +1098,7 @@ function choose(m) {
     table.act(m);
     saveGame();
   }
-  if (report && (series || pref.coach)) {
+  if (note && (series || (pref.coach && needsReview(note.gap)))) {
     feedback = { ...report, note, selected: report.move, key: series?.ids[series.at] };
     showFeedback();
   } else {
@@ -1092,7 +1130,9 @@ function showFeedback() {
     ? series.at + 1 === series.ids.length
       ? 'See results'
       : 'Next puzzle'
-    : 'Continue';
+    : f.pausedAt
+      ? 'Back to table'
+      : 'Continue';
   const saveBtn = key
     ? circle(
         'bookmark',
@@ -1105,7 +1145,7 @@ function showFeedback() {
     ? `<div class="split">${btn('fork', 'Play from here', 'secondary')}${btn('backReview', 'Back to review', 'primary')}</div>`
     : `<div class="row">${series ? btn('fork', 'Play it out', 'secondary') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
- <header>${circle(isReview ? 'backReview' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}</header>
+ <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}</header>
  <div class="box stack"><div class="row">${scoreLabel(n.gap)}${btn('gradeKey', (n.hint ? 'Hint used · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
  <p>${explain(f)}</p>
  <div><small>Tap a play to see its forecast and remaining cards.</small>
@@ -1117,6 +1157,11 @@ function showFeedback() {
  <p class="small txt">${s.last ? 'On the table · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}</p></main>`;
 }
 function nextDecision() {
+  if (feedback?.pausedAt) {
+    turnStart += Date.now() - feedback.pausedAt;
+    feedback = null;
+    return run();
+  }
   if (series) {
     if (++series.at >= series.ids.length) return finishSeries();
     return nextPuzzle();
@@ -1244,7 +1289,7 @@ function mixed(list, count, r = seed()) {
   return a.slice(0, count);
 }
 function skillScores() {
-  const ns = graded(records);
+  const ns = graded(visibleRecords());
   return keys.map((k) => {
     const a = ns.filter((n) => n.tag === k).slice(0, 30);
     return { k, a, value: (a.reduce((s, n) => s + points(n.gap), 0) + 150) / (a.length + 2) };
@@ -1259,6 +1304,7 @@ function drill(k) {
   startSeries(a.slice(0, 10), topics[k]?.[0] || 'Puzzles');
 }
 function startSeries(ids, title, duel = null, peer = null) {
+  if (!puzzlesEnabled) return false;
   close();
   series = { ids, title, at: 0, done: [], duel, peer };
   nextPuzzle();
@@ -1286,6 +1332,7 @@ function challengeStr(id, answers) {
   return /^https:/.test(location.protocol) ? location.href.split('#')[0] + '#' + code : code;
 }
 function challenge(id = seed(), peer = null) {
+  if (!puzzlesEnabled) return false;
   challenge.id = id;
   challenge.peer = peer;
   const link = challengeStr(id);
@@ -1299,6 +1346,7 @@ function challenge(id = seed(), peer = null) {
   );
 }
 function join(text) {
+  if (!puzzlesEnabled) return false;
   const match = text.trim().match(/(?:^|#)GD1-([a-z0-9]{1,7})(?:-([a-z0-9]{20}))?$/i);
   if (!match) return false;
   const id = parseInt(match[1], 36),
@@ -1335,22 +1383,32 @@ function finishSeries() {
   window.scrollTo(0, 0);
 }
 function learnPage() {
+  const heading = `<div class="heading row"><h1>Learn</h1>${btn('help', ic('info') + 'Rules', 'thin')}</div>`;
+  const drills = `<div class="box"><div class="kicker">Table drills</div>${row('organize', 'layers', 'Hand planning', 'Arrange 27 cards into legal groups.') + row('count', 'eye', 'Card counting', 'Track a rank through a sequence of plays.')}</div>`;
+  if (!puzzlesEnabled) {
+    return `<main class="page stack">${heading}
+      <div class="box"><div class="kicker">At the table</div>
+      ${row('gradeKey', 'star', 'Coach ratings', 'Learn the five move symbols and when the coach pauses.')}</div>
+      ${drills}</main>`;
+  }
   const missed = [
     ...new Set(records.filter((r) => r.key && r.notes[0].gap >= 0.1).map((r) => r.key)),
   ].filter((k) => records.find((r) => r.key === k)?.notes[0].gap >= 0.1);
   const count = (k) =>
     new Set(records.filter((r) => r.key?.startsWith(k + '-')).map((r) => r.key)).size;
-  return `<main class="page stack"><div class="heading row"><h1>Learn</h1>${btn('help', ic('info') + 'Rules', 'thin')}</div>
+  return `<main class="page stack">${heading}
  <div class="box stack"><div class="kicker">Personal practice</div><h2>${records.length ? 'Train your weakest skill' : 'Find your starting point'}</h2><p class="muted">${records.length ? 'Ten decisions chosen from your recent results.' : 'Try ten positions across six skills. Your choices guide future practice.'}</p>
  ${btn('drill:' + (records.length ? 'adaptive' : 'mixed'), ic('play', true) + 'Start practice', 'primary wide')}
  ${missed.length || saved.length ? `<div>${missed.length ? row('missed', 'history', 'Try again', missed.length + ' missed positions') : ''}${saved.length ? row('saved', 'save', 'Saved puzzles', saved.length + ' bookmarked') : ''}</div>` : ''}</div>
- <div class="box"><div class="kicker">Table drills</div>${row('organize', 'layers', 'Hand planning', 'Arrange 27 cards into legal groups.') + row('count', 'eye', 'Card counting', 'Track a rank through a sequence of plays.')}</div>
+ ${drills}
  <div class="box"><div class="kicker">Practice by skill</div>${keys.map((k) => row('drill:' + k, topics[k][2], topics[k][0], topics[k][1], `<small>${count(k)}/60</small>`)).join('')}</div></main>`;
 }
 function historyPage() {
-  const list = records.filter((r) => historyType === 'all' || r.type === historyType);
+  const filters = { all: 'All', single: 'Hands', full: 'Games' };
+  if (puzzlesEnabled) filters.puzzle = 'Puzzles';
+  const list = visibleRecords().filter((r) => historyType === 'all' || r.type === historyType);
   return `<main class="page stack"><div class="row heading"><h1>History</h1>${btn('export', 'Export', 'thin')}</div>
- ${seg('history', { all: 'All', single: 'Hands', full: 'Games', puzzle: 'Puzzles' }, historyType)}
+ ${seg('history', filters, historyType)}
  <div class="box">${
    list
      .slice(0, histLimit)
@@ -1369,12 +1427,12 @@ function historyPage() {
        );
      })
      .join('') ||
-   '<p class="muted">Completed hands and puzzles will appear here. Open one to review your decisions.</p>'
+   '<p class="muted">Completed hands will appear here. Open one to review your decisions.</p>'
  }
  ${list.length > histLimit ? btn('more', 'Show more', 'thin wide') : ''}</div>${btn('import', 'Import history', 'thin')}</main>`;
 }
 function streak() {
-  const days = new Set(records.map((x) => day(new Date(x.date))));
+  const days = new Set(visibleRecords().map((x) => day(new Date(x.date))));
   let d = new Date(),
     n = 0;
   if (!days.has(day(d))) d.setDate(d.getDate() - 1);
@@ -1388,7 +1446,8 @@ function stat(a, b) {
   return `<div class="stat"><strong>${a}</strong><small>${b}</small></div>`;
 }
 function profilePage() {
-  const filtered = firsts(records),
+  const visible = visibleRecords(),
+    filtered = firsts(visible),
     rs = filtered.slice(0, +windowSize),
     hs = rs.filter((r) => !r.key),
     n = graded(rs);
@@ -1403,11 +1462,11 @@ function profilePage() {
     ys.length > 1
       ? `<svg viewBox="0 0 360 84" class="wide" aria-label="Rolling accuracy"><path d="M0 8H360M0 41H360M0 74H360" stroke="#ffffff33" stroke-dasharray="3 5"/><polyline points="${ys.map((y, i) => (i * 350) / (ys.length - 1) + 5 + ',' + (74 - y * 0.66)).join(' ')}" fill="none" stroke="#efcc81" stroke-width="3" stroke-linejoin="round"/></svg>`
       : '';
-  return `<main class="page stack"><div class="row heading"><h1>Profile</h1>${btn('settings', ic('tune') + 'Settings', 'thin')}</div><div class="box stack" id="account">${cloudPanel()}</div><div class="box stats">${stat(records.filter((r) => !r.key).length, 'Hands') + stat(records.filter((r) => r.key).length, 'Puzzles') + stat(streak(), 'Day streak')}</div>
+  return `<main class="page stack"><div class="row heading"><h1>Profile</h1>${btn('settings', ic('tune') + 'Settings', 'thin')}</div><div class="box stack" id="account">${cloudPanel()}</div><div class="box stats">${stat(visible.filter((r) => !r.key).length, 'Hands') + stat(visible.filter((r) => r.gain > 0).length, 'Hands won') + stat(streak(), 'Day streak')}</div>
  <div class="box stack"><h3>First attempts</h3>${seg('window', { 10: '10', 25: '25', 50: '50', 100: '100' }, windowSize)}
  <small>Last ${rs.length} of ${filtered.length} unassisted attempts · Rolling accuracy</small>${chart}
  <div class="stats">${stat(accuracy(n), 'Accuracy') + stat(pct(n.map((z) => +(z.gap >= 0.58))), 'Blunder rate') + stat(n.length ? (avg(n.map((z) => z.ms)) / 1000).toFixed(1) + 's' : '—', 'Per decision') + stat(pct(hs.map((r) => +(r.gain > 0))), 'Team wins') + stat(pct(hs.map((r) => +(r.order[0] === r.me))), 'First out') + stat(pct(hs.map((r) => +(r.gain === 3))), '1–2 finishes')}</div>
- <p class="small">Accuracy averages decision points. Close calls earn full credit. Forced moves, hints and repeat puzzles are excluded.</p></div>
+ <p class="small">Accuracy averages decision points. Close calls earn full credit. Forced moves and assisted hands are excluded.</p></div>
  <div class="box stack"><h3>Skills</h3>${skillScores()
    .map(
      ({ k, a }) =>
@@ -1542,7 +1601,7 @@ function cloudPanel() {
       '</h3><small>' +
       esc(
         syncText ||
-          'Sign in to sync completed hands and puzzles across devices. Guest history stays separate until you import it.',
+          'Sign in to sync completed hands across devices. Guest history stays separate until you import it.',
       ) +
       '</small>' +
       btn('login', ic('profile') + 'Sign in with Google', 'primary')
@@ -1670,6 +1729,7 @@ async function dispatch(action) {
       home(v);
       break;
     case 'mode':
+      if (!Object.hasOwn(modes, v)) break;
       mode = v;
       savePref();
       home();
@@ -1796,6 +1856,9 @@ async function dispatch(action) {
     }
     case 'pass':
       if (mine() && table.s.last) choose([0, 0, []]);
+      break;
+    case 'lastMove':
+      reviewLastMove();
       break;
     case 'gradeKey':
       gradeKey();
@@ -1931,7 +1994,7 @@ async function dispatch(action) {
       returnBranch();
       break;
     case 'summary': {
-      const r = records.find((x) => x.id === v);
+      const r = visibleRecords().find((x) => x.id === v);
       if (r) {
         summary(r);
         if (r.key) openReview(0);
