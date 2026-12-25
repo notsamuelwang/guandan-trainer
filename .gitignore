@@ -1,0 +1,9 @@
+config.js
+dist/
+.env
+.env.*
+node_modules/
+*.pem
+*.p12
+*service-account*.json
+firebase-debug*.log

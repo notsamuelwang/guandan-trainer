@@ -1,1 +1,0 @@
-window.guandanConfig={"apiKey":"AIzaSyCtjpUqv4cPMu0DWmt1qSNYjgOu8YxJoRQ","appId":"1:853498380648:web:5487a4221dbe624dcf96dd","projectId":"word-hunt-trainer","authDomain":"word-hunt-trainer.firebaseapp.com"};

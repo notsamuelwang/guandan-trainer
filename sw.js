@@ -1,5 +1,5 @@
 const prefix = 'guandan-trainer-' + self.registration.scope + '-',
-  version = prefix + '7e414b082b20892c';
+  version = prefix + '__RELEASE__';
 const files = [
   './',
   'index.html',
