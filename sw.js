@@ -1,5 +1,5 @@
 const prefix = 'guandan-trainer-' + self.registration.scope + '-',
-  version = prefix + '5b1caab5a5d74c6f';
+  version = prefix + '7e414b082b20892c';
 const files = [
   './',
   'index.html',
@@ -20,7 +20,12 @@ const files = [
   'config.js',
 ];
 self.addEventListener('install', (e) =>
-  e.waitUntil(caches.open(version).then((cache) => cache.addAll(files))),
+  e.waitUntil(
+    caches
+      .open(version)
+      .then((cache) => cache.addAll(files.map((file) => new Request(file, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  ),
 );
 self.addEventListener('activate', (e) =>
   e.waitUntil(
@@ -37,6 +42,8 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches
       .open(version)
-      .then(async (cache) => (await cache.match(e.request, { ignoreSearch: true })) || fetch(e.request)),
+      .then(
+        async (cache) => (await cache.match(e.request, { ignoreSearch: true })) || fetch(e.request),
+      ),
   );
 });

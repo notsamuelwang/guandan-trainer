@@ -72,6 +72,7 @@ const ranks = '2 3 4 5 6 7 8 9 10 J Q K A SJ BJ'.split(' '),
     'Joker bomb',
     'Return',
   ];
+const sortNames = { asc: 'Increasing', desc: 'Decreasing' };
 const modes = { single: 'Single Hand', full: 'Full Game', puzzle: 'Puzzles' };
 const topics = {
   lead: ['Opening leads', 'Find a first play from 27 cards.', 'flag'],
@@ -110,12 +111,14 @@ let pref = {
   coach: true,
   sound: true,
   touch: true,
-  speed: 740,
+  speed: 1500,
   auto: false,
-  sort: 'rank',
+  sort: 'desc',
   name: 'Guest',
   ...read('settings', {}),
 };
+// Upgrade the legacy speed choices and flat-card layouts.
+if (![500, 1000, 1500, 2000, 3000].includes(pref.speed)) pref.speed = pref.speed === 125 ? 500 : 1500;
 let records = read('records', []),
   saved = read('bookmarks', []),
   tab = 'play',
@@ -136,7 +139,7 @@ let table,
   chosen,
   review,
   turnStart,
-  sortBy = pref.sort,
+  sortBy = pref.sort === 'asc' ? 'asc' : 'desc',
   topic = 'mixed',
   mode = pref.mode,
   dialogName = '',
@@ -194,7 +197,8 @@ function settings() {
     'Settings',
     `<div class="stack"><label class="small">Player name<input id="name" class="field" maxlength="20" value="${esc(pref.name)}"></label>
  <div>${toggle('coach', 'Coach', 'bulb') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
- <div class="stack"><b>Bot speed</b>${seg('speed', { 125: 'Fast', 740: 'Normal', 1400: 'Slow' }, pref.speed)}</div>
+ <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
+ <div class="stack"><b>Time between bot plays</b>${seg('speed', { 500: '0.5s', 1000: '1s', 1500: '1.5s', 2000: '2s', 3000: '3s' }, pref.speed)}</div>
  ${btn('help', ic('info') + ' How to play', 'secondary')}${btn('close', 'Done', 'primary')}</div>`,
     'settings',
   );
@@ -210,7 +214,7 @@ function help() {
         ],
         [
           'Ranks and wildcards',
-          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. Gold outlines mark level cards. A star marks a wild.',
+          'The level ranks above an ace, below the small and big jokers. The two hearts of that rank are wild in groups, except for jokers. Runs use natural ranks. An ace can be low or high. Gold marks level cards. A star marks a wild.',
         ],
         [
           'Card combinations',
@@ -219,6 +223,10 @@ function help() {
         [
           'Bombs',
           'From weakest to strongest, four of a kind, five of a kind, straight flush, six to ten of a kind, then all four jokers. Within a size, higher ranks win.',
+        ],
+        [
+          'Sorting your cards',
+          'Cards of the same rank stack together. Level cards sit just below the jokers in strength. Tap the order button above your cards to reverse the stacks. Tap or slide across cards to select them.',
         ],
         [
           'Hand or game',
@@ -230,10 +238,12 @@ function help() {
         ],
         [
           'Reading the coach',
-          'The v6 Guandan Lab model ranks moves from your hand and public information. It estimates team value for this hand. Small gaps count as close calls. Ratings are training feedback, not proven wins or exact probabilities. Hints and retries are kept separate from first-attempt stats.',
+          'EV estimates how many levels your team will gain or lose this hand. Tap EV for the outcome breakdown. Guandan Lab v6 ranks your moves separately. Small gaps count as close calls. Estimates use your cards and public play. Hints and retries are kept separate from first-attempt stats.',
         ],
       ]
-        .map(([a, b], i) => `<details ${i ? '' : 'open'}><summary>${a}</summary><p>${b}</p></details>`)
+        .map(
+          ([a, b], i) => `<details ${i ? '' : 'open'}><summary>${a}</summary><p>${b}</p></details>`,
+        )
         .join('') +
       btn('close', 'Got it', 'primary wide'),
   );
@@ -248,7 +258,9 @@ function lobby() {
       ? `<div class="row opt"><span class="flex">${ic('layers')}Level</span><span class="step">${btn('level:-1', ic('back'), '', 'aria-label="Previous level"')}<select id="level" aria-label="Choose level">${ranks
           .slice(0, 13)
           .map((r, i) => `<option value="${i}" ${pref.lv === i ? 'selected' : ''}>${r}</option>`)
-          .join('')}</select>${btn('level:1', ic('next'), '', 'aria-label="Next level"')}</span></div>`
+          .join(
+            '',
+          )}</select>${btn('level:1', ic('next'), '', 'aria-label="Next level"')}</span></div>`
       : `<div class="row opt"><span class="flex">${ic('layers')}Levels</span><b class="gold">2 to Ace</b></div>`;
   if (save)
     pick = `<div class="row opt"><span>${mode === 'full' ? 'Hand ' + save.round : 'In progress'} · Level ${ranks[save.level]}</span>${btn('new', 'New deal', 'thin')}</div>`;
@@ -289,7 +301,9 @@ function desc(m, level = table?.s.level) {
       ranks[(v + 12 + { 5: 4, 6: 2, 7: 1, 9: 4 }[k]) % 13]
     );
   return (
-    (k === 8 ? c.length + '-card bomb' : kinds[k]) + ' · ' + ranks[v === 13 ? level : v > 13 ? v - 1 : v]
+    (k === 8 ? c.length + '-card bomb' : kinds[k]) +
+    ' · ' +
+    ranks[v === 13 ? level : v > 13 ? v - 1 : v]
   );
 }
 function face(c, lv, i) {
@@ -298,8 +312,12 @@ function face(c, lv, i) {
     j = c >= 52,
     level = rk(c) === lv;
   const cls =
-    'card' + (red ? ' red' : '') + (level ? ' level' : '') + (wild ? ' wild' : '') + (j ? ' joker' : '');
-  const v = `<b>${j ? (c === 52 ? 'S' : 'B') : ranks[rk(c)]}</b><span>${j ? '✦' : suits[c % 4]}</span>${wild ? '<i>★</i>' : ''}`;
+    'card' +
+    (red ? ' red' : '') +
+    (level ? ' level' : '') +
+    (wild ? ' wild' : '') +
+    (j ? ' joker' : '');
+  const v = `<b>${j ? (c === 52 ? 'S' : 'B') : ranks[rk(c)]}</b><span style="--pip:'${j ? '✦' : suits[c % 4]}'">${j ? '✦' : suits[c % 4]}</span>${wild ? '<i>★</i>' : ''}`;
   return i == null
     ? `<span class="${cls}" aria-label="${cardName(c)}">${v}</span>`
     : btn(
@@ -313,11 +331,62 @@ const mini = (cs, lv) =>
   `<span class="mini ${cs.length > 6 ? 'many' : ''}">${cs.map((c) => face(c, lv)).join('')}</span>`;
 function sorted(s) {
   const strength = (c) => (rk(c) === s.level ? 12.5 : rk(c));
-  return [...s.hand].sort((a, b) =>
-    sortBy === 'suit'
-      ? (a > 51 ? 5 : a % 4) - (b > 51 ? 5 : b % 4) || a - b
-      : strength(a) - strength(b) || a - b,
+  const sign = sortBy === 'asc' ? 1 : -1;
+  return [...s.hand].sort((a, b) => sign * (strength(a) - strength(b)) || b - a);
+}
+function sortControl() {
+  const label = sortNames[sortBy];
+  return btn(
+    'sort',
+    (sortBy === 'asc' ? '↑ ' : '↓ ') + label,
+    'thin orderButton',
+    `aria-label="${label} order. Reverse card order"`,
   );
+}
+function changeSort(next) {
+  const planning = view === 'organize';
+  const hand = planning ? plan.s : view === 'table' ? current() : null;
+  const before = hand && sorted(hand);
+  pref.sort = sortBy = next;
+  savePref();
+  if (!hand) return;
+  // Preserve the selected copy of each duplicate pair when reversing columns.
+  const after = sorted(hand);
+  const remap = (i) => after.indexOf(before[i]) + i - before.indexOf(before[i]);
+  if (planning) {
+    plan.ordered = after;
+    plan.picks = plan.picks.map(remap);
+    plan.groups = plan.groups.map((g) => g.map(remap));
+  } else selected = selected.map(remap);
+}
+function handView(s, mode = 'table') {
+  const planning = mode === 'plan';
+  const cards = planning ? plan.ordered : sorted(s);
+  const used = new Set(planning ? plan.groups.flat() : []);
+  const empty = planning ? 'All cards grouped' : 'Your hand is empty. Watch the finish.';
+  const groups = new Map();
+  cards.forEach((c, i) => {
+    if (used.has(i)) return;
+    const rank = rk(c);
+    if (!groups.has(rank)) groups.set(rank, []);
+    const html = planning
+      ? btn(
+          'shapeCard:' + i,
+          face(c, s.level),
+          '',
+          `aria-label="${cardName(c)}" aria-pressed="${plan.picks.includes(i)}"`,
+        )
+      : face(c, s.level, mode === 'table' ? i : null);
+    groups.get(rank).push(html);
+  });
+  const id = mode === 'table' ? 'id="rack"' : '';
+  if (!groups.size) return `<div class="rankPiles" ${id}><p class="muted">${empty}</p></div>`;
+  const rows = Math.max(...[...groups.values()].map((g) => g.length));
+  return `<div class="rankPiles" ${id} aria-label="Your hand" style="--cols:${groups.size};--rows:${rows}">${Array.from(
+    groups,
+    ([rank, group]) =>
+      `<div class="pile" role="group" aria-label="${ranks[rank]} × ${group.length}" data-rank="${rank}">${group.join('')}</div>`,
+  ).join('')}</div>`;
 }
 const current = () => table.view(me),
   mine = () => table.s.cur === me && table.s.phase < 2;
@@ -413,22 +482,61 @@ function seat(s, offset) {
     active = p === s.cur && s.phase < 2,
     out = s.out.indexOf(p),
     n = s.counts[p];
-  const last = table.trace.findLast((e) => e.p === p && e.t === s.trick);
-  const status =
-    out >= 0
-      ? orderTitles[out] + ' out'
-      : active && !series
-        ? view === 'replay'
-          ? 'To play'
-          : 'Thinking…'
-        : last?.m[0] === 0
-          ? 'Passed'
-          : s.last && s.owner === p
-            ? 'Leading'
-            : '';
   return `<div class="seat seat${offset} ${active ? 'active' : ''} ${offset === 2 ? 'ally' : ''}">
- <div class="backs"><i></i><i></i><i></i><b>${n || '✓'}</b></div>
- <strong>${who(p)}</strong><small>${status || '&nbsp;'}</small></div>`;
+    <div class="backs"><i></i><i></i><i></i>${n <= 10 ? '<b>' + (n || '✓') + '</b>' : ''}</div>
+    <strong>${who(p)}</strong>${out >= 0 ? '<small>' + orderTitles[out] + ' out</small>' : ''}</div>`;
+}
+function trickView(s, status, own) {
+  const t = table.trace.at(-1)?.t;
+  const past = t != null && t !== s.trick;
+  const actions = table.trace.filter((e) => e.t === t);
+  const latest = new Map();
+  let high;
+  actions.forEach(({ p, m }, i) => {
+    latest.set(p, { m, i });
+    if (m[0]) high = p;
+  });
+  const placed = Array.from(latest, ([p, { m, i }]) => {
+    const title = 'Play ' + (i + 1) + ' · ' + who(p) + ' · ' + (m[0] ? desc(m, s.level) : 'Pass');
+    return `<div class="spot spot${rel(p, me)} ${p === high ? 'high' : ''} ${past ? 'previous' : ''}" aria-label="${title}" data-seat="${p}">
+      ${m[0] ? mini(m[2], s.level) : '<span class="passed">Pass</span>'}</div>`;
+  }).join('');
+  const target = !s.phase
+    ? `<div class="onTable">Return tribute${mini(
+        s.tribute.filter((t) => t[1] === s.cur && !t[3]).map((t) => t[2]),
+        s.level,
+      )}<small>Return to ${who(s.pending)}</small></div>`
+    : !actions.length
+      ? `<div class="onTable"><div class="crest">♠</div><small>Opening trick</small></div>`
+      : placed;
+  const lead =
+    s.last && s.phase === 1 ? who(s.owner) + ' · ' + desc(s.last, s.level) : past ? 'Last trick' : '';
+  return `${[1, 2, 3].map((offset) => seat(s, offset)).join('')}${target}
+    <div class="turn ${own ? 'yours' : ''}" aria-live="polite">${lead ? '<span>' + lead + '</span>' : ''}${status}</div>`;
+}
+const evNum = (v) => (v >= 0.005 ? '+' : v <= -0.005 ? '−' : '') + Math.abs(v).toFixed(2);
+const chance = (v) => Math.round(100 * v) + '%';
+const values = new WeakMap();
+function handValue(g) {
+  if (!values.has(g.s)) values.set(g.s, GD.estimate(g.view(g.s.cur), g.trace));
+  return values.get(g.s);
+}
+function valueDetails(v) {
+  return `<div class="evStats"><div><small>Hand EV</small><strong>${evNum(v.ev)}</strong></div>
+    <div><small>Team win</small><strong>${chance(v.win)}</strong></div>
+    <div><small>1–2 finish</small><strong>${chance(v.sweep)}</strong></div></div>
+    <details class="evDetail"><summary>How to read EV</summary>
+    <p>Expected net levels for your team before you play. A win earns 1 to 3 levels. A loss costs 1 to 3. A 1–2 finish means you and your partner go out first and second.</p>
+    <p>${v.late ? 'The bots played out' : 'Guandan Lab v7 evaluated'} ${v.n} possible deals using your hand and public play. The odds are estimates for this hand. Each outcome forecast uses sampled hands. The v6 move scorer ranks choices separately, so small differences can disagree.</p>
+    <div class="outcomes">${v.prob.map((p, i) => `<span>${['−3', '−2', '−1', '+1', '+2', '+3'][i]}<b>${chance(p)}</b></span>`).join('')}</div></details>`;
+}
+function tableBar(s, own, canHint) {
+  const v = own && pref.coach && canHint && s.phase === 1 && !series ? handValue(table) : null;
+  const current = table.trace.at(-1);
+  const line = v
+    ? btn('ev', `EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`, 'estimate')
+    : `<span>${current ? who(current.p) + ' · ' + desc(current.m, s.level) : s.phase ? 'Opening trick' : 'Tribute'}</span>`;
+  return `<div class="trail">${btn('log', ic('history') + 'Trick ' + (s.trick + 1), '', 'aria-label="Show previous turns"')}${line}</div>`;
 }
 function board() {
   const s = current(),
@@ -436,63 +544,44 @@ function board() {
     own = mine(),
     full = table.game,
     canHint = !puz || !series.duel;
-  const title = puz ? series.title : attempt.practice ? 'Practice' : full ? 'Full Game' : 'Single Hand';
+  const title = puz
+    ? series.title
+    : attempt.practice
+      ? 'Practice'
+      : full
+        ? 'Full Game'
+        : 'Single Hand';
   const detail = puz ? `${series.at + 1} / ${series.ids.length}` : full ? `Hand ${s.round}` : '';
-  const lead = !s.last,
-    ret = s.phase === 0;
-  let caption = ret
-    ? 'Return tribute'
-    : lead
-      ? own
-        ? 'Your lead'
-        : who(s.cur) + ' leads'
-      : who(s.owner) + ' played';
-
-  const message = s.last
-    ? mini(s.last[2], s.level)
-    : ret
-      ? mini(
-          s.tribute.filter((t) => t[1] === s.cur && !t[3]).map((t) => t[2]),
-          s.level,
-        )
-      : `<div class="crest">♠</div>`;
-  const sub = s.last
-    ? s.last[0] === 1
-      ? 'Single'
-      : desc(s.last, s.level)
-    : ret
-      ? 'Return to ' + who(s.pending)
-      : s.trick
-        ? 'New trick'
-        : 'Opening trick';
+  const ret = s.phase === 0;
+  const status = own
+    ? ret
+      ? 'Choose a return'
+      : puz
+        ? 'Find your play'
+        : s.last
+          ? 'Your turn'
+          : 'Your lead'
+    : s.counts[me]
+      ? who(s.cur) + (s.last ? ' to play' : ' leads')
+      : 'You finished ' + orderTitles[s.out.indexOf(me)];
   const team = full
     ? `<span>Us <b>${ranks[s.levels[me % 2]]}</b> &nbsp; Them <b>${ranks[s.levels[1 - (me % 2)]]}</b></span>`
     : puz
       ? topics[series.ids[series.at].split('-')[0]][0]
       : 'Trick ' + (s.trick + 1);
-  const trail = table.trace
-    .slice(-4)
-    .map(({ m, p }) => `<span><b>${who(p)}</b> ${m[0] === 1 ? cardName(m[2][0]) : kinds[m[0]]}</span>`)
-    .join('');
   app.innerHTML = `<main class="boardWrap">
  <header>${circle('leave', 'back', 'Leave table')}<div class="grow"><h3>${title} ${detail ? '<small> · ' + detail + '</small>' : ''}</h3><small>${team}</small></div>
  ${!puz ? circle('toggle:coach', 'bulb', pref.coach ? 'Coach on' : 'Coach off', `aria-pressed="${pref.coach}"`) : ''}
  ${circle('log', 'history', 'Play history')}${circle('settings', 'tune', 'Table settings')}</header>
  <div class="felt">
  <div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>${btn('help', ic('info'), 'info', 'aria-label="Rules"')}
- ${[1, 2, 3].map((i) => seat(s, i)).join('')}
- <div class="onTable"><span>${caption}</span>${message}<small>${sub}</small></div>
- <div class="turn ${own ? 'yours' : ''}" aria-live="polite">${own ? (ret ? 'Choose a return' : puz ? 'Find your play' : 'Your turn') : s.counts[me] ? who(s.cur) + '’s turn' : 'You finished ' + orderTitles[s.out.indexOf(me)]}</div>
+ ${trickView(s, status, own)}
  </div>
- ${btn('log', trail || '<span>Play history will appear here</span>', 'trail', 'aria-label="Show previous turns"')}
- <div class="handBar row"><strong>You <small>· ${s.hand.length} cards</small></strong><div class="flex">
- ${btn('sort', ic('sort') + (sortBy === 'rank' ? 'Rank' : 'Suit'), 'thin', 'aria-label="Change card sort"')}
+ ${tableBar(s, own, canHint)}
+ <div class="handBar row"><strong>You <small>· ${s.hand.length}</small></strong><div class="flex">
+ ${sortControl()}
  ${canHint ? btn('hint', ic('bulb') + 'Hint', 'thin', own ? '' : 'disabled') : ''}${btn('options', ic('layers') + 'Moves', 'thin', own ? '' : 'disabled')}</div></div>
- <div class="rack" id="rack" aria-label="Your hand">${
-   sorted(s)
-     .map((c, i) => face(c, s.level, i))
-     .join('') || '<p class="muted">Your hand is empty. Watch the finish.</p>'
- }</div>
+ ${handView(s)}
  <div id="read" class="read" role="status"></div><div class="actions">
  ${btn('pass', 'Pass', 'secondary', !own || !s.last ? 'disabled' : '')}${btn('play', ret ? 'Return card' : 'Play', 'primary', 'id="play" disabled')}
  </div></main>`;
@@ -562,7 +651,8 @@ function movesPanel(options, declare = false) {
 }
 function logPanel() {
   const s = current();
-  let prev = -1;
+  let prev = -1,
+    nth = 0;
   let text = s.tribute
     .map(([a, b, c, r]) => `<p>${who(a)} ${r ? 'returned' : 'gave'} ${cardName(c)} to ${who(b)}</p>`)
     .join('');
@@ -570,11 +660,12 @@ function logPanel() {
     if (prev !== t) {
       text += `<div class="kicker line" style="padding-top:12px;margin-top:12px">Trick ${t + 1}</div>`;
       prev = t;
+      nth = 0;
     }
-    text += `<div class="row event"><span>${who(p)}</span>${m[0] ? mini(m[2], s.level) : '<small>Pass</small>'}</div>`;
+    text += `<div class="row event"><span class="${rel(p, me) % 2 ? '' : 'gold'}"><small>${++nth}</small> ${who(p)}</span>${m[0] ? mini(m[2], s.level) : '<small>Pass</small>'}</div>`;
   }
-  modal('Play history', text || '<p>No cards played yet.</p>');
-  sheet.scrollTop = sheet.scrollHeight;
+  modal('Play history', '<div id="trickLog">' + (text || '<p>No cards played yet.</p>') + '</div>');
+  $('trickLog').scrollTop = $('trickLog').scrollHeight;
 }
 
 const timeLabel = (ts) =>
@@ -633,14 +724,22 @@ function remember(rec) {
   if (records.some((r) => r.id === rec.id)) return;
   records.unshift(rec);
   write(account?.uid ? 'records-' + account.uid : 'records', records);
-  cloudPush(rec);
+  sendPending();
 }
-function analyze(g, m) {
+function analyze(g, m, coaching = true) {
   const s = g.view(g.s.cur),
     ranked = g.score(m),
     best = ranked[0],
     move = ranked.find((r) => same(m, r.m));
-  return { s, ranked, best, move, gap: best.q - move.q };
+  return {
+    s,
+    ranked,
+    best,
+    move,
+    gap: best.q - move.q,
+    value: coaching ? handValue(g) : null,
+    trace: coaching ? g.trace.slice() : [],
+  };
 }
 // Use observable facts and layout features for coaching. Scores are relative to this choice set.
 function explain({ s, best, move, gap, ranked }) {
@@ -723,7 +822,7 @@ function choose(m) {
   close();
   clearTimeout(timer);
   const pick = table.s.phase === 1 && (series || table.options().length > 1);
-  const report = pick ? analyze(table, m) : null;
+  const report = pick ? analyze(table, m, !!series || pref.coach) : null;
   const note = report && {
     at: table.log.length,
     m,
@@ -776,6 +875,7 @@ function showFeedback() {
   const f = feedback,
     { note: n, s, move, best, ranked, selected: r, key } = f;
   const isReview = !!f.rec;
+  const after = (r.outlook ??= GD.estimate(s, f.trace, r.m));
   view = 'feedback';
   document.body.className = 'inside';
   const compare =
@@ -785,7 +885,7 @@ function showFeedback() {
   const block = (x, h) =>
     btn(
       'line:' + ranked.indexOf(x),
-      `<span class="grow">${h}<small>${desc(x.m, s.level)}</small></span>${lineMove(x.m, s.level)}`,
+      `<span class="grow">${h}<small>${desc(x.m, s.level)} · ${best.q - x.q < 0.005 ? 'Top EV' : evNum(x.q - best.q) + ' levels'}</small></span>${lineMove(x.m, s.level)}`,
       'listing compare',
       `aria-pressed="${r === x}"`,
     );
@@ -807,13 +907,15 @@ function showFeedback() {
     : `<div class="row">${series ? btn('fork', 'Play it out', 'secondary') : ''}${btn('continue', label + ic('arrow'), 'primary grow')}</div>`;
   app.innerHTML = `<main class="page stack feedback">
  <header>${circle(isReview ? 'backReview' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? 'Decision review' : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}</header>
- <div class="box stack"><div class="row">${scoreLabel(n.gap)}<small>${n.hint ? 'Hint used' : n.gap < 0.0001 ? 'Top-ranked play' : 'Model gap ' + n.gap.toFixed(2)}</small></div>
+ <div class="box stack"><div class="row">${scoreLabel(n.gap)}<small>${n.hint ? 'Hint used' : n.gap < 0.0001 ? 'Top-ranked play' : 'Gap ' + n.gap.toFixed(2) + ' levels'}</small></div>
+ ${valueDetails(f.value)}
  <p>${explain(f)}</p>
  <div>${block(move, single ? 'Your play · Coach pick' : 'Your play')}${compare ? block(compare, single ? 'Alternative' : 'Coach pick') : ''}</div>
- <div class="line after"><div class="row"><b>Remaining hand</b><small>${r.turns} estimated plays</small></div>${remainder(s, r.m)}</div>
- ${alt.length ? `<details id="alternates" ${f.expand ? 'open' : ''}><summary>More choices</summary>${alt.map((x) => block(x, 'Gap ' + (best.q - x.q).toFixed(2))).join('')}</details>` : ''}
+ <div class="line after"><div class="row"><b>After ${r === move ? 'your play' : r === best ? 'coach pick' : 'this play'}</b><small>${r.turns} est. ${r.turns === 1 ? 'play' : 'plays'} left</small></div>
+ <div class="afterEV">EV <b>${evNum(after.ev)}</b> · Win <b>${chance(after.win)}</b> · 1–2 <b>${chance(after.sweep)}</b></div>${remainder(s, r.m)}</div>
+ ${alt.length ? `<details id="alternates" ${f.expand ? 'open' : ''}><summary>More choices</summary>${alt.map((x, i) => block(x, 'Option ' + (i + 1))).join('')}</details>` : ''}
  </div>${slot}
- <p class="small txt">${s.last ? 'On the table · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}<br>v6 estimates use your cards and public play.</p></main>`;
+ <p class="small txt">${s.last ? 'On the table · ' + desc(s.last, s.level) + ' · ' + s.last[2].map(cardName).join(' ') : 'Free lead'}<br>Tap a play to see its forecast. Move gaps compare each choice with the coach pick.</p></main>`;
 }
 function nextDecision() {
   if (series) {
@@ -1037,7 +1139,8 @@ function learnPage() {
   const missed = [
     ...new Set(records.filter((r) => r.key && r.notes[0].gap >= 0.1).map((r) => r.key)),
   ].filter((k) => records.find((r) => r.key === k)?.notes[0].gap >= 0.1);
-  const count = (k) => new Set(records.filter((r) => r.key?.startsWith(k + '-')).map((r) => r.key)).size;
+  const count = (k) =>
+    new Set(records.filter((r) => r.key?.startsWith(k + '-')).map((r) => r.key)).size;
   return `<main class="page stack"><div class="heading row"><h1>Learn</h1>${btn('help', ic('info') + 'Rules', 'thin')}</div>
  <div class="box stack"><div class="kicker">Personal practice</div><h2>${records.length ? 'Train your weakest skill' : 'Find your starting point'}</h2><p class="muted">${records.length ? 'Ten decisions chosen from your recent results.' : 'Try ten positions across six skills. Your choices guide future practice.'}</p>
  ${btn('drill:' + (records.length ? 'adaptive' : 'mixed'), ic('play', true) + 'Start practice', 'primary wide')}
@@ -1101,7 +1204,7 @@ function profilePage() {
     ys.length > 1
       ? `<svg viewBox="0 0 360 84" class="wide" aria-label="Rolling accuracy"><path d="M0 8H360M0 41H360M0 74H360" stroke="#ffffff33" stroke-dasharray="3 5"/><polyline points="${ys.map((y, i) => (i * 350) / (ys.length - 1) + 5 + ',' + (74 - y * 0.66)).join(' ')}" fill="none" stroke="#efcc81" stroke-width="3" stroke-linejoin="round"/></svg>`
       : '';
-  return `<main class="page stack"><div class="row heading"><h1>Profile</h1>${btn('settings', ic('profile') + esc(pref.name), 'thin')}</div><div class="box stats">${stat(records.filter((r) => !r.key).length, 'Hands') + stat(records.filter((r) => r.key).length, 'Puzzles') + stat(streak(), 'Day streak')}</div>
+  return `<main class="page stack"><div class="row heading"><h1>Profile</h1>${btn('settings', ic('tune') + 'Settings', 'thin')}</div><div class="box stack" id="account">${cloudPanel()}</div><div class="box stats">${stat(records.filter((r) => !r.key).length, 'Hands') + stat(records.filter((r) => r.key).length, 'Puzzles') + stat(streak(), 'Day streak')}</div>
  <div class="box stack"><h3>First attempts</h3>${seg('window', { 10: '10', 25: '25', 50: '50', 100: '100' }, windowSize)}
  <small>Last ${rs.length} of ${filtered.length} unassisted attempts · Rolling accuracy</small>${chart}
  <div class="stats">${stat(accuracy(n), 'Accuracy') + stat(pct(n.map((z) => +(z.gap >= 0.58))), 'Blunder rate') + stat(n.length ? (avg(n.map((z) => z.ms)) / 1000).toFixed(1) + 's' : '—', 'Per decision') + stat(pct(hs.map((r) => +(r.gain > 0))), 'Team wins') + stat(pct(hs.map((r) => +(r.order[0] === r.me))), 'First out') + stat(pct(hs.map((r) => +(r.gain === 3))), '1–2 finishes')}</div>
@@ -1112,11 +1215,13 @@ function profilePage() {
        `<div class="row"><span class="grow">${topics[k][0]}</span><meter min="0" max="100" value="${avg(a.map((n) => points(n.gap)))}"></meter><b>${accuracy(a)}</b></div>`,
    )
    .join('')}<small>Last 30 graded decisions per skill.</small></div>
- <div class="box stack" id="account">${cloudPanel()}</div></main>`;
+ </main>`;
 }
 
 function exportFile() {
-  const blob = new Blob([JSON.stringify({ version: 1, records, saved })], { type: 'application/json' }),
+  const blob = new Blob([JSON.stringify({ version: 1, records, saved })], {
+      type: 'application/json',
+    }),
     link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
   link.download = 'Guandan-' + day() + '.json';
@@ -1182,6 +1287,7 @@ function merge(incoming) {
   return add;
 }
 function importFile() {
+  const uid = account?.uid;
   const el = document.createElement('input');
   el.type = 'file';
   el.accept = '.json';
@@ -1190,8 +1296,12 @@ function importFile() {
       const file = JSON.parse(await el.files[0].text());
       if (file.version !== 1 || !Array.isArray(file.records) || !file.records.every(validRecord))
         throw Error();
+      if (uid !== account?.uid) return toast('Account changed. Choose your file again.');
       let n = merge(file.records);
-      saved = Array.from(new Set([...saved, ...(file.saved || []).filter((x) => allIDs.includes(x))]));
+      if (n) sendPending();
+      saved = Array.from(
+        new Set([...saved, ...(file.saved || []).filter((x) => allIDs.includes(x))]),
+      );
       write('bookmarks', saved);
       home('history');
       toast('Imported ' + n + ' attempts');
@@ -1201,46 +1311,127 @@ function importFile() {
   };
   el.click();
 }
+const hosted = location.protocol !== 'file:' && !!window.guandanConfig;
 let cloud = null,
   account = null,
+  connection = null,
+  authReady = false,
   syncText = '';
+function guestAttempts() {
+  if (!account) return [];
+  const ids = new Set(records.map((r) => r.id));
+  return read('records', []).filter((r) => validRecord(r) && !ids.has(r.id));
+}
 function cloudPanel() {
-  if (!cloud)
+  if (!hosted)
     return (
-      '<h3>On this device</h3><p class="small">History and active games are saved locally. Export completed attempts to bring them to another device.</p>' +
+      '<h3>On this device</h3><p class="small">History and active games are saved locally.</p>' +
       btn('export', 'Export history', 'secondary') +
       btn('import', 'Import history', 'thin')
     );
-  return `<h3>${account ? esc(account.email) : 'Google sync'}</h3><small>${esc(syncText || 'Sign in to sync completed attempts. Active tables stay on this device.')}</small>${account ? btn('sync', 'Sync this device', 'secondary') + btn('logout', 'Sign out', 'thin') : btn('login', 'Sign in with Google', 'secondary')}`;
+  if (!authReady)
+    return (
+      '<h3>Google sync</h3><small>' +
+      esc(syncText || 'Checking sign-in…') +
+      '</small>' +
+      (syncText ? btn('retryLogin', 'Retry', 'thin') : '')
+    );
+  if (!account)
+    return (
+      '<h3>' +
+      esc(pref.name) +
+      '</h3><small>' +
+      esc(
+        syncText ||
+          'Sign in to sync completed hands and puzzles across devices. Guest history stays separate until you import it.',
+      ) +
+      '</small>' +
+      btn('login', ic('profile') + 'Sign in with Google', 'primary')
+    );
+  const count = guestAttempts().length;
+  return `<div class="row"><div class="grow identity"><h3>${esc(account.name || 'Google account')}</h3><small>${esc(account.email || '')}</small></div>${btn('logout', 'Sign out', 'thin')}</div>
+    <div class="row"><small role="status">${esc(syncText)}</small>${btn('sync', 'Sync now', 'thin')}</div>
+    ${count ? btn('guestImport', 'Import guest history (' + count + ')', 'secondary') : ''}
+    <small>Active games and bookmarks stay on this device.</small>`;
 }
 function updateAccount(msg = '') {
   syncText = msg;
   if ($('account')) $('account').innerHTML = cloudPanel();
 }
-function cloudPush(r) {
-  if (account)
-    cloud.save([r], account.uid).catch(() => updateAccount('Could not sync. Local copy saved.'));
-}
-async function sync() {
-  if (!account) return;
-  try {
-    updateAccount('Syncing…');
-    const uid = account.uid,
-      remote = await cloud.read(uid);
-    if (account?.uid !== uid) return;
-    merge(remote);
-    merge(read('records', []));
-    const ids = new Set(remote.map((r) => r.id));
-    await cloud.save(
-      records.filter((r) => !ids.has(r.id)),
-      uid,
-    );
-    updateAccount('Completed attempts synced.');
-    if (tab === 'profile' && view === 'home') home(tab);
-  } catch {
-    updateAccount('Sync unavailable. Local history is still here.');
+function refreshRecords() {
+  if (view === 'home' && !sheet.open && ['profile', 'history', 'learn'].includes(tab)) {
+    const y = scrollY;
+    home(tab);
+    window.scrollTo(0, y);
   }
 }
+function syncError(session) {
+  if (session === connection)
+    updateAccount('Sync interrupted. Your history is saved on this device.');
+}
+async function sendPending(session = connection) {
+  if (!session?.remote || session !== connection || session.sending) return;
+  const pending = records.filter((r) => !session.remote.has(r.id) && validRecord(r));
+  if (!pending.length) return updateAccount('History synced');
+  session.sending = true;
+  updateAccount('Syncing…');
+  try {
+    await cloud.save(pending, session.uid);
+    if (session !== connection) return;
+    for (const r of pending) session.remote.add(r.id);
+    session.sending = false;
+    sendPending(session);
+  } catch {
+    session.sending = false;
+    syncError(session);
+  }
+}
+function sync() {
+  connection?.stop();
+  connection = null;
+  if (!account) return;
+  const session = (connection = { uid: account.uid, remote: null, sending: false });
+  updateAccount(navigator.onLine ? 'Syncing…' : 'Offline · Changes saved locally');
+  session.stop = cloud.watch(
+    session.uid,
+    (incoming) => {
+      if (session !== connection) return;
+      if (!incoming) {
+        if (!navigator.onLine || session.remote) updateAccount('Offline · Changes saved locally');
+        return;
+      }
+      session.remote = new Set(incoming.map((r) => r.id));
+      if (merge(incoming)) refreshRecords();
+      sendPending(session);
+    },
+    () => syncError(session),
+  );
+}
+function accountChanged(user) {
+  authReady = true;
+  if (account?.uid !== user?.uid) {
+    account = user;
+    records = read(user ? 'records-' + user.uid : 'records', []);
+  }
+  updateAccount();
+  sync();
+  refreshRecords();
+}
+async function setupCloud() {
+  updateAccount();
+  try {
+    cloud = await import('./cloud.js');
+    cloud.connect(accountChanged);
+  } catch {
+    updateAccount('Could not connect. You can keep playing as a guest.');
+  }
+}
+window.addEventListener('online', () => {
+  if (account) sync();
+});
+window.addEventListener('offline', () => {
+  if (account) updateAccount('Offline · Changes saved locally');
+});
 function dismiss() {
   const gift = dialogName === 'gift',
     settingsOpen = dialogName === 'settings';
@@ -1332,13 +1523,25 @@ async function dispatch(action) {
     case 'acceptGift':
       dismiss();
       break;
+    case 'layout':
+      changeSort(v);
+      settings();
+      break;
     case 'sort':
-      sortBy = sortBy === 'rank' ? 'suit' : 'rank';
-      pref.sort = sortBy;
-      savePref();
-      selected = [];
-      chosen = null;
-      board();
+      changeSort(sortBy === 'desc' ? 'asc' : 'desc');
+      if (view === 'replay') replayAt(replayAt.pos);
+      else if (view === 'organize') renderPlan();
+      else board();
+      break;
+    case 'ev':
+      if (view === 'table' && mine() && table.s.phase === 1 && !series)
+        modal(
+          'Current hand',
+          '<div class="stack">' +
+            valueDetails(handValue(table)) +
+            btn('close', 'Done', 'primary') +
+            '</div>',
+        );
       break;
     case 'log':
       logPanel();
@@ -1530,14 +1733,37 @@ async function dispatch(action) {
     case 'import':
       importFile();
       break;
+    case 'retryLogin':
+      await setupCloud();
+      break;
+    case 'guestImport': {
+      if (!account) break;
+      const n = merge(guestAttempts());
+      refreshRecords();
+      sendPending();
+      toast('Imported ' + n + ' attempts');
+      break;
+    }
     case 'login':
-      await cloud.login().catch(() => updateAccount('Sign-in was not completed.'));
+      updateAccount('Finish signing in with Google…');
+      await cloud
+        .login()
+        .catch((e) =>
+          updateAccount(
+            e.code === 'auth/popup-blocked'
+              ? 'Allow pop-ups for this site and try again.'
+              : e.code === 'auth/network-request-failed'
+                ? 'Check your connection and try again.'
+                : 'Sign-in was not completed. Try again when ready.',
+          ),
+        );
+
       break;
     case 'logout':
       await cloud.logout();
       break;
     case 'sync':
-      await sync();
+      sync();
       break;
   }
 }
@@ -1599,23 +1825,7 @@ if (location.hash && /^#GD1-/i.test(location.hash)) join(location.hash);
 window.addEventListener('hashchange', () => {
   if (view === 'home') join(location.hash);
 });
-if (location.protocol !== 'file:' && window.guandanConfig) {
-  import('./cloud.js')
-    .then(async (c) => {
-      cloud = c;
-      await c.connect((u) => {
-        account = u;
-        records = read(u ? 'records-' + u.uid : 'records', []);
-        if (view === 'home') home(tab);
-        updateAccount(
-          u
-            ? 'Sync copies guest attempts into this account. Active games and bookmarks stay on this device.'
-            : '',
-        );
-      });
-    })
-    .catch(() => updateAccount());
-}
+if (hosted) setupCloud();
 if ('serviceWorker' in navigator && location.protocol !== 'file:')
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 
@@ -1632,21 +1842,22 @@ function replayAt(pos) {
   view = 'replay';
   document.body.className = 'inside atTable';
   const s = current(),
-    last = table.trace.at(-1),
     done = pos === len,
     step = log[base + pos];
   const n = review.notes.findIndex((n) => n.at === pos + base);
-  const focus = last ? who(last.p) + ' · ' + desc(last.m, s.level) : 'Dealt · ' + ranks[s.level];
-  const caption = done ? 'Hand complete' : s.cur === me ? 'Your turn' : who(s.cur) + ' to play';
+  const caption = done
+    ? 'Hand complete'
+    : s.phase === 0
+      ? 'Return tribute'
+      : s.cur === me
+        ? 'Your turn'
+        : who(s.cur) + ' to play';
   app.innerHTML = `<main class="boardWrap"><header>${circle('backReview', 'back', 'Back to review')}<h3 class="grow">Replay · ${pos} / ${len}</h3>${circle('log', 'history', 'Play history')}</header>
  <div class="felt"><div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>
- ${[1, 2, 3].map((i) => seat(s, i)).join('')}
- <div class="onTable"><span>${focus}</span>${last?.m[0] ? mini(last.m[2], s.level) : s.last ? mini(s.last[2], s.level) : '<div class="crest">♠</div>'}<small>${s.phase === 0 ? 'Tribute' : s.last ? 'Trick ' + (s.trick + 1) : done ? '' : 'Free lead'}</small></div><div class="turn">${caption}</div></div>
+ ${trickView(s, caption, false)}</div>
  <input id="scrub" type="range" aria-label="Replay turn" min="0" max="${len}" value="${pos}">
- <div class="row"><strong>Your hand · ${s.hand.length}</strong>${n >= 0 ? btn('replayNote:' + n, ic('eye') + 'Review choice', 'thin') : '<small>Recorded hand</small>'}</div>
- <div class="rack">${sorted(s)
-   .map((c) => face(c, s.level))
-   .join('')}</div>
+ <div class="row handBar"><strong>You · ${s.hand.length}</strong>${sortControl()}${n >= 0 ? btn('replayNote:' + n, ic('eye') + 'Review choice', 'thin') : '<small>Recorded hand</small>'}</div>
+ ${handView(s, 'replay')}
  <div class="read">${done ? 'Final result' : step[0] === 11 ? 'Return tribute' : (s.cur === me ? 'You' : who(s.cur)) + ' · ' + desc(step, s.level)}</div>
  <div class="split">${btn('step:-1', ic('back') + 'Previous', 'secondary', pos ? '' : 'disabled') + btn(done ? 'backReview' : 'step:1', done ? 'Done' : 'Next turn' + ic('next'), 'primary')}</div></main>`;
 }
@@ -1691,9 +1902,9 @@ function renderPlan() {
     left = ordered.length - used.size;
   const summary = groups.length + left;
   app.innerHTML = `<main class="page stack shape"><header>${circle('tab:learn', 'back', 'Back')}<h3 class="grow">Hand planning · ${ranks[s.level]}</h3>${btn('organize', 'New hand', 'thin')}</header>
- <div class="box stack"><div class="row"><b>${summary} plays</b><span class="gold">Planner · ${baseline}</span></div>
+ <div class="box stack"><div class="row"><b>${summary} plays</b>${sortControl()}<span class="gold">Planner · ${baseline}</span></div>
  <small>Ungrouped cards count as singles. Make legal groups to reduce your total. The planner’s target is an estimate.</small>
- <div class="remain plan">${ordered.map((c, i) => (used.has(i) ? '' : btn('shapeCard:' + i, face(c, s.level), '', `aria-label="${cardName(c)}" aria-pressed="${picks.includes(i)}"`))).join('') || 'All cards grouped'}</div>
+ ${handView(s, 'plan')}
  <div class="split">${btn('shapeReset', 'Reset', 'secondary') + btn('group', option ? 'Group ' + picks.length : 'Group', 'primary', option ? '' : 'disabled')}</div>
  <div class="small txt">${option ? desc(option, s.level) : picks.length ? 'Choose cards that form a legal play' : 'Tap cards to group them'}</div></div>
  <div class="box"><h3>Groups · ${groups.length}</h3>${groups.map((g, i) => btn('ungroup:' + i, mini(cards(g), s.level) + ic('close'), 'row listing', 'aria-label="Remove group ' + (i + 1) + '"')).join('') || '<p class="small">Tap a group here to put its cards back.</p>'}</div></main>`;

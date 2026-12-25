@@ -7,7 +7,9 @@ const GD = (() => {
   net._initialize?.();
   new Uint8Array(net.memory.buffer, net.weights(), 379636).set(decode(packs[2]));
   const reader = new TextDecoder();
-  const map = Array.from({ length: 54 }, (_, i) => (i > 51 ? i : [1, 0, 2, 3][i % 4] * 13 + (i >> 2)));
+  const map = Array.from({ length: 54 }, (_, i) =>
+    i > 51 ? i : [1, 0, 2, 3][i % 4] * 13 + (i >> 2),
+  );
   const kinds = [0, 1, 2, 3, 4, 7, 5, 6, 8, 9, 10],
     span = { 5: 2, 6: 1, 7: 4, 9: 4 };
   const rel = (seat, me) => (seat - me + 4) % 4;
@@ -85,7 +87,9 @@ const GD = (() => {
       for (let m of log) m ? this.act(m) : this.next();
     }
     read(ptr) {
-      return JSON.parse(reader.decode(new Uint8Array(this.w.memory.buffer, ptr, this.w.result_len())));
+      return JSON.parse(
+        reader.decode(new Uint8Array(this.w.memory.buffer, ptr, this.w.result_len())),
+      );
     }
     write(a) {
       new Uint8Array(this.w.memory.buffer, this.w.input(), 12).set(a);
@@ -130,5 +134,117 @@ const GD = (() => {
       return { seed: this.seed, lv: this.lv, game: this.game, log: this.log.slice() };
     }
   }
-  return { Table, rel, same, rk, observation, evaluate };
+  new Uint8Array(net.memory.buffer, net.value_weights(), 413680).set(decode(packs[3]));
+  // Sample only from the observing seat's information, never the game seed.
+  function sampleDeals(s, trace) {
+    const free = new Array(54).fill(2);
+    const known = Array.from({ length: 4 }, () => new Uint8Array(54));
+    for (const [from, to, c] of s.tribute) {
+      if (known[from][c]) known[from][c]--;
+      if (to !== s.cur) known[to][c]++;
+    }
+    for (const { m, p } of trace)
+      for (const c of m[2]) {
+        free[c]--;
+        if (known[p][c]) known[p][c]--;
+      }
+    for (const c of s.hand) known[s.cur][c]++;
+    const seats = [],
+      pool = [];
+    let state = 2166136261;
+    for (const n of observation(s, trace)) state = Math.imul(state ^ n, 16777619);
+    // Keep the same sample set for a live decision and its replay.
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+    known.forEach((h, p) => {
+      let left = s.counts[p];
+      h.forEach((n, c) => {
+        free[c] -= n;
+        left -= n;
+      });
+      for (let k = 0; k < left; k++) seats.push(p);
+    });
+    free.forEach((n, c) => {
+      for (let k = 0; k < n; k++) pool.push(c);
+    });
+    if (pool.length !== seats.length) throw Error('Inconsistent public card counts');
+    return () => {
+      const hands = known.map((h) => h.slice());
+      for (let i = pool.length - 1; i >= 0; --i) {
+        const j = Math.floor(random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+        hands[seats[i]][pool[i]]++;
+      }
+      return hands;
+    };
+  }
+  function forecast(x, hands, cur) {
+    const buf = new Uint8Array(net.memory.buffer, net.buffer(), 129 + 216);
+    buf.set(x);
+    for (let i = 0; i < 4; ++i) {
+      const hand = hands[(cur + i) % 4];
+      for (let c = 0; c < 54; ++c) buf[129 + i * 54 + map[c]] = hand[c];
+    }
+    return Array.from(new Float32Array(net.memory.buffer, net.outcomes(), 6));
+  }
+  let simulation;
+  function simulationAt(s, trace, hands) {
+    const g = (simulation ??= new Table({ seed: 1 }));
+    const input = new Uint8Array(g.w.memory.buffer, g.w.sample_buffer(), 240);
+    input.fill(0);
+    hands.forEach((h, p) => input.set(h, p * 54));
+    input.set([s.cur, s.level, s.owner, s.passes, s.out.length, ...s.out], 216);
+    if (s.last) input.set([s.last[0], s.last[1], s.last[2].length, ...s.last[2]], 223);
+    if (!g.w.sample_start()) throw Error('Invalid position');
+    g.s = g.view(0);
+    g.trace = trace.slice();
+    g.log = [];
+    return g;
+  }
+  function estimate(s, trace, move = null) {
+    if (s.phase !== 1) return null;
+    const draw = sampleDeals(s, trace),
+      x = observation(s, trace);
+    const late = s.counts.reduce((a, b) => a + b) - (move?.[2].length || 0) < 24;
+    const n = late ? 24 : 32;
+    const prob = [0, 0, 0, 0, 0, 0];
+    let order = s.out;
+    for (let i = 0; i < n; i++) {
+      const hands = draw();
+      let obs = x,
+        actor = s.cur;
+      if (late || move) {
+        const g = simulationAt(s, trace, hands);
+        if (move) g.act(move);
+        if (late) while (g.s.phase === 1) g.act(g.best());
+        if (g.s.phase !== 1) {
+          const { win, gain } = g.s.result;
+          prob[win === s.cur % 2 ? 2 + gain : 3 - gain] += 1 / n;
+          continue;
+        }
+        order = g.s.out;
+        actor = g.s.cur;
+        for (const c of move[2]) hands[s.cur][c]--;
+        obs = observation(g.view(actor), g.trace);
+      }
+      // The outcome head is relative to the next actor. Report our team's sign.
+      forecast(obs, hands, actor).forEach(
+        (p, k) => (prob[actor % 2 === s.cur % 2 ? k : 5 - k] += p / n),
+      );
+    }
+    if (!late && order.length) {
+      // First out fixes the winning team. Opposite teams out rule out a 1–2.
+      const win = order[0] % 2 === s.cur % 2;
+      for (let k = 0; k < 6; k++)
+        if (k >= 3 !== win || (order.length === 2 && (k === 0 || k === 5))) prob[k] = 0;
+      const total = prob.reduce((a, b) => a + b);
+      if (total > 0) for (let k = 0; k < 6; k++) prob[k] /= total;
+      else prob[win ? 4 : 1] = 1;
+    }
+    const ev = prob.reduce((v, p, k) => v + p * [-3, -2, -1, 1, 2, 3][k], 0);
+    return { ev, win: prob[3] + prob[4] + prob[5], sweep: prob[5], prob, n, late };
+  }
+  return { Table, rel, same, rk, observation, evaluate, estimate, sampleDeals, forecast };
 })();
