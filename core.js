@@ -730,7 +730,7 @@ function createGD(packs) {
       this.trace = [];
       this.w.start(seed, lv, +game);
       this.s = this.view(0);
-      for (let m of log) m ? this.act(m) : this.next();
+      for (let m of log) m ? this.act(m, true) : this.next();
     }
     read(ptr) {
       return JSON.parse(
@@ -751,11 +751,11 @@ function createGD(packs) {
       }
       return this.read(this.w.choices(cards ? cards.length : -1));
     }
-    act(m) {
+    act(m, recorded = false) {
       if (!Array.isArray(m) || m.length !== 3 || !Array.isArray(m[2]) || m[2].length > 10)
         throw Error('Invalid move');
       this.write([m[0], m[1], ...m[2]]);
-      if (!this.w.play(m[2].length)) throw Error('Illegal move ' + JSON.stringify(m));
+      if (!this.w.play(m[2].length, +recorded)) throw Error('Illegal move ' + JSON.stringify(m));
       if (this.s.phase === 1) this.trace.push({ p: this.s.cur, m, t: this.s.trick });
       this.log.push(m);
       this.s = this.view(0);
@@ -899,7 +899,11 @@ function createGD(packs) {
   function projectedReturn(counts, level, cur, pending) {
     const hand = expandHand(counts);
     const natural = hand.filter((c) => c !== 4 * level + 1);
-    const options = [...new Set(natural.filter((c) => rk(c) <= 8))].map((c) => [11, rk(c), [c]]);
+    const options = [...new Set(natural.filter((c) => strength(c, level) <= 8))].map((c) => [
+      11,
+      rk(c),
+      [c],
+    ]);
     if (!options.length) return natural.sort((a, b) => strength(a, level) - strength(b, level))[0];
     const ranked = evaluate({ phase: 0, level, hand, cur, pending }, [], options).sort(
       (a, b) => b.q - a.q,

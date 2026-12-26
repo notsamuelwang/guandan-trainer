@@ -283,7 +283,7 @@ function help() {
         ],
         [
           'Tribute',
-          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side can cancel tribute under the table rules. Pick a non-wild return of 10 or lower when prompted. The card by each name shows what that player received. Tap a card to see the exchange. Select a legal return to preview its EV or tap Compare return EV to compare all choices.',
+          'After the first hand, the last finisher gives their strongest non-wild card to the winner. If partners finish first and second, both opponents pay. Two big jokers on the paying side cancel tribute. Return a 2 through 10, excluding the level rank, even to your partner. If none qualify, return your lowest card. Double returns are revealed together. Tap the card beside a name to see the exchange. Tap Compare return EV to compare your choices.',
         ],
         [
           'Reading the coach',
@@ -404,10 +404,33 @@ function displayCards(cards, lv) {
   }
   return Array.from(groups.values()).flatMap((group) => group.sort((a, b) => bySuit(a, b, lv)));
 }
-const mini = (cs, lv) =>
-  `<span class="mini ${cs.length > 6 ? 'many' : ''}">${displayCards(cs, lv)
-    .map((c) => face(c, lv))
-    .join('')}</span>`;
+// The engine stores physical cards by ID. Lay out the declared pattern for
+// the table, including low aces and a wild in each missing rank's position.
+function playCards([kind, key, cards], lv) {
+  const sorted = displayCards(cards, lv);
+  const copies = { 5: 1, 6: 2, 7: 3, 9: 1 }[kind];
+  if (!copies && kind !== 4) return sorted;
+  const wild = lv * 4 + 1;
+  const rest = sorted.filter((c) => c !== wild);
+  const ordered = [];
+  const take = (rank, count) => {
+    for (let i = 0; i < count; i++) {
+      const index = rest.findIndex((c) => rk(c) === rank);
+      ordered.push(index < 0 ? wild : rest.splice(index, 1)[0]);
+    }
+  };
+  if (kind === 4) {
+    take(key === 13 ? lv : key, 3);
+    take(rest.length ? rk(rest[0]) : lv, 2);
+  } else {
+    for (let i = 0; i < cards.length / copies; i++) take((key + i + 12) % 13, copies);
+  }
+  return rest.length ? sorted : ordered;
+}
+const cardStrip = (cs, lv) =>
+  `<span class="mini ${cs.length > 6 ? 'many' : ''}">${cs.map((c) => face(c, lv)).join('')}</span>`;
+const mini = (cs, lv) => cardStrip(displayCards(cs, lv), lv);
+const moveStrip = (m, lv) => cardStrip(playCards(m, lv), lv);
 function sorted(s) {
   const strength = (c) => (rk(c) === s.level ? 12.5 : rk(c));
   const sign = sortBy === 'asc' ? 1 : -1;
@@ -592,7 +615,7 @@ function showTribute(reviewing = false) {
     .join('');
   const hint =
     s.phase === 0
-      ? '<p class="muted">Each recipient returns a non-wild card of 10 or lower.</p>'
+      ? `<p class="muted">Return a 2–10, excluding level cards. If none qualify, return your lowest card.${s.tribute.filter((t) => !t[3]).length > 1 ? ' Both returns are revealed together.' : ''}</p>`
       : '';
   const message = s.anti ? '<p>Tribute cancelled. ' + cancelledText(s) + '</p>' : list + hint;
   modal(
@@ -682,6 +705,9 @@ function countDetails() {
   );
 }
 
+function exchangeFace(c, level) {
+  return `<div class="pile exchangeFace" data-rank="${rk(c)}">${face(c, level)}</div>`;
+}
 function trickView(s, status, own, trace = table.trace, actor, returned) {
   const t = trace.at(-1)?.t;
   const past = s.phase === 1 && actor == null && t != null && t !== s.trick;
@@ -695,13 +721,13 @@ function trickView(s, status, own, trace = table.trace, actor, returned) {
   const placed = Array.from(latest, ([p, { m, i }]) => {
     const title = 'Play ' + (i + 1) + ' · ' + who(p) + ' · ' + (m[0] ? desc(m, s.level) : 'Pass');
     return `<div class="spot spot${rel(p, me)} ${p === high ? 'high' : ''} ${past ? 'previous' : ''} ${p === actor ? 'reviewed' : ''}" aria-label="${title}" data-seat="${p}">
-      ${m[0] ? mini(m[2], s.level) : '<span class="passed">Pass</span>'}</div>`;
+      ${m[0] ? moveStrip(m, s.level) : '<span class="passed">Pass</span>'}</div>`;
   }).join('');
   const target = returned
-    ? `<div class="onTable">${who(actor)} returned${mini(returned[2], s.level)}<small>to ${who(s.tribute.find((t) => t[0] === actor && t[3])[1])}</small></div>`
+    ? `<div class="onTable">${who(actor)} returned${exchangeFace(returned[2][0], s.level)}<small>to ${who(s.tribute.find((t) => t[1] === actor && !t[3])[0])}</small></div>`
     : !s.phase
-      ? `<div class="onTable">${who(s.cur)} received${mini(
-          s.tribute.filter((t) => t[1] === s.cur && !t[3]).map((t) => t[2]),
+      ? `<div class="onTable">${who(s.cur)} received${exchangeFace(
+          s.tribute.find((t) => t[1] === s.cur && !t[3])[2],
           s.level,
         )}<small>from ${s.pending === me ? 'you' : who(s.pending)}</small></div>`
       : !actions.length
@@ -854,7 +880,7 @@ function compareValues(f, compare) {
     const i = ranked.indexOf(c),
       active = c === selected,
       grade = forecastRating(f, c);
-    const cards = displayCards(c.m[2], s.level).map(cardName).join(' ');
+    const cards = playCards(c.m, s.level).map(cardName).join(' ');
     const duplicate = choices.some((other) => other !== c && label(c) === label(other));
     const wild = c.m[2].includes(s.level * 4 + 1) && c.m[0] > 1 && c.m[0] !== 11;
     const text =
@@ -919,7 +945,10 @@ function remainder(s, choice) {
 // Look back through the current hand without replacing or advancing the live table.
 let lookback = null;
 const handStart = () => table.log.lastIndexOf(null) + 1;
-const moveCount = () => table.log.length - handStart();
+const moveCount = () =>
+  table.s.phase === 0
+    ? current().tribute.filter((t) => t[3]).length
+    : table.log.length - handStart();
 function historyControls(pos = null) {
   const n = moveCount();
   const previous = btn(
@@ -944,8 +973,10 @@ function timeline() {
   const frames = [{ s: copy.view(me), count: 0 }];
   for (const m of saved.log.slice(base)) {
     const p = copy.s.cur;
-    copy.act(m);
-    frames.push({ s: copy.view(me), count: copy.trace.length, p, m });
+    copy.act(m, true);
+    const s = copy.view(me);
+    const faceDown = m[0] === 11 && s.phase === 0 && p !== me;
+    frames.push({ s, count: copy.trace.length, p, m, faceDown });
   }
   return { frames, started: Date.now(), pos: frames.length - 1 };
 }
@@ -959,15 +990,18 @@ function seekMove(pos) {
   const n = moveCount();
   pos = Math.max(0, Math.min(pos, n));
   lookback.pos = pos;
-  const { s, p, m, count } = lookback.frames[pos];
+  const { s, p, m, count, faceDown } = lookback.frames[pos];
   const trace = table.trace.slice(0, count);
   const tribute = m?.[0] === 11;
   const caption = !m
     ? 'Dealt'
-    : who(p) + (m[0] === 0 ? ' passed' : (tribute ? ' returned ' : ' · ') + desc(m, s.level));
+    : faceDown
+      ? who(p) + ' chose a return'
+      : who(p) + (m[0] === 0 ? ' passed' : (tribute ? ' returned ' : ' · ') + desc(m, s.level));
   const descAt = (index) => {
     if (index === 0) return 'Deal';
     const frame = lookback.frames[index];
+    if (frame.faceDown) return who(frame.p) + ' · Face down';
     return (
       who(frame.p) + ' · ' + (frame.m[0] === 11 ? 'Return ' : '') + desc(frame.m, frame.s.level)
     );
@@ -986,7 +1020,7 @@ function seekMove(pos) {
   app.innerHTML = `<main class="boardWrap browsing">
     <header>${circle('live', 'back', 'Return to table')}<div class="grow"><h3>Move history</h3><small>${attempt.finished ? 'Hand complete' : 'Game paused'}</small></div>${circle('log', 'history', 'Play history')}</header>
     <div class="felt"><div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>
-    ${trickView(s, caption, false, trace, p, tribute ? m : null)}</div>
+    ${trickView(s, caption, false, trace, p, tribute && !faceDown ? m : null)}</div>
     <div class="trail">${historyControls(pos)}${back}</div>
     <div class="handBar row">${mySeat(s)}
     <input id="seekMove" aria-label="Review move" type="range" min="0" max="${n}" value="${pos}"></div>
@@ -1018,12 +1052,18 @@ const estimateText = (v) =>
   `${v.basis === 'finish' ? 'Go out · ' : ''}EV <b>${evNum(v.ev)}</b> · Win <b>${chance(v.win)}</b> ${ic('info')}`;
 // The bot return policy uses hand-shape points, which have no level units.
 // Use the same matched-deal forecasts and displayed precision as Compare returns.
-function rankedReturns(g) {
-  return g
-    .options()
-    .map((m) => {
+function rankedReturns(g, savedNote) {
+  const moves = g.options();
+  const currentRules = moves.length;
+  // Keep previous choices reviewable without offering them in a new hand.
+  if (savedNote) {
+    for (const m of [savedNote.m, savedNote.b])
+      if (m && !moves.some((x) => same(m, x))) moves.push(m);
+  }
+  return moves
+    .map((m, i) => {
       const outlook = returnValue(m, g);
-      return { m, outlook, q: Number(outlook.ev.toFixed(2)) };
+      return { m, outlook, q: Number(outlook.ev.toFixed(2)), oldRule: i >= currentRules };
     })
     .sort((a, b) => b.outlook.ev - a.outlook.ev);
 }
@@ -1163,7 +1203,9 @@ function updateHand() {
   const s = table.s;
   const base =
     s.phase === 0
-      ? 'Return a card of 10 or lower to ' + who(s.pending)
+      ? (table.options()[0][1] > 8
+          ? 'Return your lowest card to '
+          : 'Return a non-level 2–10 to ') + who(s.pending)
       : s.last
         ? 'Beat the ' + kinds[s.last[0]].toLowerCase() + ' or pass'
         : 'Select cards to lead';
@@ -1177,7 +1219,9 @@ function updateHand() {
         ? base
         : !opts.length
           ? s.phase === 0
-            ? 'Choose a legal return'
+            ? cs.some((c) => rk(c) === s.level)
+              ? 'Level cards cannot be returned'
+              : base
             : 'Select a legal combination'
           : opts.length > 1
             ? 'Choose a pattern on play'
@@ -1195,7 +1239,7 @@ function movesPanel(options, declare = false) {
   const groups = {};
   options.forEach((m, i) => {
     (groups[kinds[m[0]]] ??= []).push(
-      row((declare ? 'use:' : 'pick:') + i, null, desc(m), '', mini(m[2], table.s.level)),
+      row((declare ? 'use:' : 'pick:') + i, null, desc(m), '', moveStrip(m, table.s.level)),
     );
   });
   movesPanel.items = options;
@@ -1235,7 +1279,7 @@ function logPanel() {
       prev = t;
     }
     text += event(
-      `<span class="${rel(p, me) % 2 ? '' : 'gold'}"><small>${pos + 1}</small> ${who(p)}</span>${m[0] ? mini(m[2], s.level) : '<small>Pass</small>'}`,
+      `<span class="${rel(p, me) % 2 ? '' : 'gold'}"><small>${pos + 1}</small> ${who(p)}</span>${m[0] ? moveStrip(m, s.level) : '<small>Pass</small>'}`,
     );
   }
   modal(
@@ -1417,7 +1461,7 @@ function analyze(g, m, coaching = true, savedNote = null) {
   // A saved review keeps the recommendation and grade made at the table.
   const s = g.view(g.s.cur),
     ranked = !s.phase
-      ? rankedReturns(g)
+      ? rankedReturns(g, savedNote)
       : g.score(m, !!savedNote && !savedNote.policy, savedNote?.policy ?? 43),
     top = ranked[0],
     pick = savedNote ? savedNote.b : !s.phase ? top.m : g.decision().m,
@@ -1882,7 +1926,7 @@ function commitMove(m, report, elapsed, check) {
   }
 }
 function lineMove(m, level) {
-  return m[0] ? mini(m[2], level) : '<strong class="passText">Pass</strong>';
+  return m[0] ? moveStrip(m, level) : '<strong class="passText">Pass</strong>';
 }
 function comparison({ move, best, ranked }) {
   return move === best ? ranked.find((r) => Math.abs(r.q - best.q) > 0.0001) || ranked[1] : best;
@@ -2019,8 +2063,9 @@ function showFeedback() {
  <header>${circle(isReview ? 'backReview' : f.pausedAt ? 'continue' : 'leave', 'back', 'Back')}<b class="grow">${isReview ? (f.attempts ? 'Review' : 'Decision review') : series ? series.title + ' · ' + (series.at + 1) + ' / ' + series.ids.length : 'Coach'} · Level ${ranks[s.level]}</b>${saveBtn}${btn('copyDebug', ic('copy') + 'Copy debug', 'thin', 'title="Copy your hand, public plays and coach analysis"')}</header>
  ${attemptTabs(f)}
  <div class="box stack"><div class="row">${scoreLabel(n.gap, n.check)}${btn('gradeKey', (n.hint ? 'Hint used · ' : n.retry ? 'Retry · ' : '') + 'Coach rating ' + ic('info'), 'thin gradeKey')}</div>
- <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + (s.last[0] === 1 ? '' : ' · ' + displayCards(s.last[2], s.level).map(cardName).join(' ')) : 'Free lead'}${searchSummary(n)}</small>
- <p>${!s.phase ? receivedText(s) + ' ' : ''}${explain(f)}</p></div>
+ <div><small>${!s.phase ? `Tribute return · ${accuracy([n])} accuracy` : s.last ? 'On the table · ' + who(s.owner) + ' · ' + desc(s.last, s.level) + (s.last[0] === 1 ? '' : ' · ' + playCards(s.last, s.level).map(cardName).join(' ')) : 'Free lead'}${searchSummary(n)}</small>
+ <p>${!s.phase ? receivedText(s) + ' ' : ''}${explain(f)}</p>
+ ${ranked.some((c) => c.oldRule) ? '<small>This hand used the old return rule. Level cards are now excluded.</small>' : ''}</div>
  <div><small>${s.phase ? 'Ranked by the coach. Tap a play' : 'Ranked by EV. Tap a return'} to compare.</small>
  ${block(move, (s.phase ? 'Your play' : 'Your return') + (single ? ' · Coach pick' : ''))}${compare ? block(compare, single ? 'Alternative' : pickLabel(f)) : ''}</div>
  ${compareValues(f, compare)}
@@ -2133,6 +2178,34 @@ function finishOrder(rec) {
   const { order, me: m } = rec;
   return `<div class="order">${order.map((p, i) => `<div><small>${rec.out.length === 2 && i >= 2 ? 'Tied' : orderTitles[i]}</small><strong class="${rel(p, m) % 2 ? '' : 'gold'}">${who(p, m)}</strong></div>`).join('')}</div>`;
 }
+function endingHands(g, viewer) {
+  // A live hand can still have the previous hand's result after tribute.
+  if (g.s.phase < 2) return '';
+  const rows = g.s.result.order
+    .filter((p) => g.s.counts[p] > 0)
+    .map((p) => {
+      const s = g.view(p);
+      const cards = sorted(s)
+        .map((c) => face(c, s.level))
+        .join('');
+      return `<div class="endingHand" data-seat="${p}">
+        <div><strong>${who(p, viewer)}</strong><small>${s.hand.length} left</small></div>
+        <div class="endingCards" style="--count:${s.hand.length}">${cards}</div>
+      </div>`;
+    });
+  return `<section class="endingHands" aria-label="Cards left at the end of the hand">${rows.join('')}</section>`;
+}
+function recordedEnding(rec) {
+  // Rebuild from the saved moves so existing records can show the actual cards.
+  // A legacy log that can no longer be replayed should still open for review.
+  let g;
+  try {
+    g = new Table(rec.data);
+  } catch {
+    return '';
+  }
+  return endingHands(g, rec.me);
+}
 function finalBoard(rec) {
   view = 'finish';
   document.body.className = 'inside atTable';
@@ -2160,6 +2233,7 @@ function finalBoard(rec) {
     ${trickView(s, banner, won)}</div>
     <div class="trail">${historyControls()}<b>${caption}</b></div>
     ${finishOrder(rec)}
+    ${endingHands(table, rec.me)}
     ${btn('reviewHand', 'Continue' + ic('arrow'), 'primary', 'aria-label="Continue to hand review"')}
   </main>`;
   window.scrollTo(0, 0);
@@ -2259,6 +2333,7 @@ function summary(rec, live = false) {
  <header>${circle(back, 'back', backLabel)}<span class="grow">${summaryText}</span>${live ? btn('tab:play', 'Done', 'thin') : ''}</header>
  <h1>${title}</h1>
  ${rec.key ? '' : `<div class="box stack"><div class="row"><b class="gold">${win ? '+' : ''}${gain} team levels</b><b>${accuracy(ns.filter(unassisted))} accuracy</b></div>${finishOrder(rec)}${full ? `<div class="line"><p>Us · ${ranks[levels[0]]} &nbsp; Them · ${ranks[levels[1]]}</p>${rec.reset ? '<p>Three missed attempts at Ace. Level reset to 2.</p>' : ''}</div>` : ''}</div>`}
+ ${rec.key ? '' : recordedEnding(rec)}
  ${live && end && !rec.practice ? btn('match:' + rec.id, ic('trophy') + 'View match result', 'primary') : ''}
  ${rec.practice ? btn('returnBranch', 'Return to decision', 'primary') : ''}${!rec.key ? btn('replay', ic('history') + 'Replay hand', 'secondary') : ''}${again ? btn(again, again === 'nextHand' ? 'Next hand' : 'Deal again', 'primary') : ''}
  <section class="box decisions"><h3>Decision review</h3>${rec.undone?.length ? '<small>Undone moves and retries are excluded from accuracy.</small>' : ''}${decisionRows(rec)}</section>
@@ -3614,8 +3689,12 @@ function replayAt(pos) {
  <div class="felt"><div class="lv"><small>Level</small><b>${ranks[s.level]}</b></div>
  ${trickView(s, caption, false)}</div>
  <input id="scrub" type="range" aria-label="Replay turn" min="0" max="${len}" value="${pos}">
- <div class="row handBar">${mySeat(s)}${sortControl()}${n >= 0 ? btn('replayNote:' + n, ic('eye') + 'Review choice', 'thin') : '<small>Recorded hand</small>'}</div>
- ${handView(s, 'replay')}
+ ${
+   done && s.phase >= 2
+     ? endingHands(table, me)
+     : `<div class="row handBar">${mySeat(s)}${sortControl()}${n >= 0 ? btn('replayNote:' + n, ic('eye') + 'Review choice', 'thin') : '<small>Recorded hand</small>'}</div>
+ ${handView(s, 'replay')}`
+ }
  <div class="read">${done ? 'Final result' : step[0] === 11 ? 'Return tribute' : (s.cur === me ? 'You' : who(s.cur)) + ' · ' + desc(step, s.level)}</div>
  <div class="split">${btn('step:-1', ic('back') + 'Previous', 'secondary', pos ? '' : 'disabled') + btn(done ? 'backReview' : 'step:1', done ? 'Done' : 'Next turn' + ic('next'), 'primary')}</div></main>`;
 }
