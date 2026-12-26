@@ -386,10 +386,9 @@ function createGD(packs) {
       }
     }
   }
-  function checkLead(rows, seed, hybrid, choices, policy, sampled, stage = 'lead') {
+  function checkLead(rows, seed, hybrid, choices, policy, sampled, worlds, stage = 'lead') {
     const before = hybrid.after,
-      arms = [...new Set([before, ...choices])],
-      worlds = 32;
+      arms = [...new Set([before, ...choices])];
     const sums = arms.map(() => 0),
       squares = arms.map(() => 0);
     // draw() only samples the public position. roll() clones that same sample
@@ -426,7 +425,9 @@ function createGD(packs) {
     }
     return { stage, before, after: arms[pick], worlds, arms, ev };
   }
-  function search(s, trace, moves, seed, leadSearch = true, policy = 43) {
+  // Keep the lab profile available for reference replays and slower devices.
+  // A live table passes its search setting explicitly, including in the worker.
+  function search(s, trace, moves, seed, leadSearch = true, policy = 43, deep = false) {
     const rows = evaluate(s, trace, moves, false, true, policy);
     const rank = rows.map((r, i) => i).sort((i, j) => rows[j].q - rows[i].q);
     const before = rank[0],
@@ -435,13 +436,15 @@ function createGD(packs) {
     const total = s.counts.reduce((a, b) => a + b, 0),
       early = total > 56,
       late = total <= 22;
-    const threshold = early ? 0.08 : late ? 1.3 : 0.145;
+    const closeDeals = deep ? (early ? 48 : 96) : early ? 16 : 36;
+    const tacticalDeals = deep ? 96 : 32;
+    const endDeals = deep ? 128 : 40;
+    // Do not displace a full finish check with a shorter early-game search.
+    const nearFinish = policy === 43 && !late && Math.min(...s.counts) <= 5;
+    const threshold = late ? 1.3 : deep && !nearFinish ? 0.25 : early ? 0.08 : 0.145;
     const choices = leadSearch && !late ? leadChoices(s, rows, rank) : [];
     const close = rows[before].q - rows[rank[1]].q <= threshold;
-    const finish =
-      policy === 43 && !late && Math.min(...s.counts) <= 5
-        ? finishChoices(rows, rank, threshold)
-        : [];
+    const finish = nearFinish ? finishChoices(rows, rank, threshold) : [];
     if (!close && !choices.length && !finish.length) return result;
     if (seed == null) {
       seed = 2166136261;
@@ -453,7 +456,7 @@ function createGD(packs) {
     if (close && !late) {
       // Skip suit permutations with identical base features, as in the lab.
       for (const i of rank.slice(1)) {
-        if (gap(i) > 0.4 || alts.length === (early ? 1 : 3)) break;
+        if (gap(i) > 0.4 || alts.length === (early && !deep ? 1 : 3)) break;
         if ([before, ...alts].some((j) => rows[j].base.every((x, k) => x === rows[i].base[k])))
           continue;
         if (!alts.length && gap(i) > threshold) break;
@@ -467,41 +470,49 @@ function createGD(packs) {
       policy === 43 && !transfers && (late ? s.out.length < 2 && s.round === 1 : !early);
     const sampled = transfers || joint;
     if (transfers) {
-      const closeDeals = alts.length ? (early ? 16 : 36) : 0;
       transferDraws(
         s,
         trace,
         seed,
-        late ? 40 : Math.max(closeDeals, finish.length || choices.length ? 32 : 0),
+        late
+          ? endDeals
+          : Math.max(
+              alts.length ? closeDeals : 0,
+              finish.length || choices.length ? tacticalDeals : 0,
+            ),
         late,
       );
-    } else if (joint && (late || alts.length)) jointDraws(seed, late ? 40 : 36, late);
+    } else if (joint && (late || alts.length)) jointDraws(seed, late ? endDeals : closeDeals, late);
     if (late)
       return {
         ...result,
         stage: 'late',
-        worlds: 40,
-        after: solver.solve_late(before, seed, sampled),
+        worlds: endDeals,
+        after: solver.solve_late(before, seed, sampled, endDeals),
       };
-    let hybrid = alts.length ? checkClose(before, alts, gap, seed, early, sampled) : result;
+    let hybrid = alts.length
+      ? checkClose(before, alts, gap, seed, early, sampled, closeDeals)
+      : result;
     // Draw count affects the random stream used to assign physical copies.
     if (joint && (finish.length || choices.length)) {
       // Close-call rollouts overwrite the scorer's observation buffer.
-      // Restore the root before drawing a fresh 32-deal bomb comparison.
+      // Restore the root before drawing a fresh set of deals for the bomb comparison.
       if (alts.length) belief(s, trace);
-      jointDraws(seed, 32, false);
+      jointDraws(seed, tacticalDeals, false);
     }
-    if (finish.length) hybrid = checkLead(rows, seed, result, finish, policy, sampled, 'finish');
-    return choices.length ? checkLead(rows, seed, hybrid, choices, policy, sampled) : hybrid;
+    if (finish.length)
+      hybrid = checkLead(rows, seed, result, finish, policy, sampled, tacticalDeals, 'finish');
+    return choices.length
+      ? checkLead(rows, seed, hybrid, choices, policy, sampled, tacticalDeals)
+      : hybrid;
   }
-  function checkClose(before, alts, gap, seed, early, sampled) {
-    const n = early ? 16 : 36,
-      depth = early ? 10 : 432;
+  function checkClose(before, alts, gap, seed, early, sampled, n) {
+    const depth = early ? 10 : 432;
     const delta = new Map(alts.map((i) => [i, []]));
     const mean = (i) => delta.get(i).reduce((a, b) => a + b, 0) / delta.get(i).length;
     const scout = (i) => mean(i) - 0.65 * gap(i);
     for (let j = 0; j < n; j++) {
-      if (j === 12 && alts.length > 1)
+      if (j === Math.floor(n / 3) && alts.length > 1)
         alts = [alts.reduce((a, b) => (scout(b) > scout(a) ? b : a))];
       if (sampled) solver.draw_joint(j);
       else solver.draw(seed, j);
@@ -532,7 +543,9 @@ function createGD(packs) {
     if (s.level === 12 || !s.levels.some((x) => x >= 10)) return null;
     return prob.reduce((sum, p, i) => sum + p * rankChange(s, levels[i]), 0);
   }
-  const forecastCount = 32;
+  // Paired reviews have their own independent stream. Use more deals as
+  // continuations get shorter. All choices at the same root share a budget.
+  const reviewCount = (s) => (s.counts.reduce((a, b) => a + b, 0) > 56 ? 64 : 128);
   // Independent of the search samples. Late grades and displayed EVs use
   // the same deals and the same continuation, including manual suit choices.
   const reviewSalt = 0x4b7ac261;
@@ -546,14 +559,15 @@ function createGD(packs) {
   // worker has already evaluated a different action or another position.
   function reviewScores(s, trace, move) {
     const late = useRollouts(s);
-    const draw = forecastDeals(s, trace, forecastCount, reviewSalt);
+    const n = reviewCount(s);
+    const draw = forecastDeals(s, trace, n, reviewSalt);
     // Preserve the earlier sample stream, including the initial legal menu draw.
-    const legal = late ? [] : simulationAt(s, trace, draw()).options();
+    const legal = simulationAt(s, trace, late ? sampleDeals(s, trace)() : draw()).options();
     const idx = legal.findIndex((a) => same(a, move));
     if (idx >= 0) prepare(s, trace, evaluate(s, trace, legal));
     try {
       leadRollout = 43;
-      return Array.from({ length: forecastCount }, () => {
+      return Array.from({ length: n }, () => {
         const hands = draw();
         if (idx < 0) return playToEnd(s, trace, hands, move);
         const dest = new Uint8Array(solver.memory.buffer, solver.samples(), 162);
@@ -578,7 +592,7 @@ function createGD(packs) {
     return compareScores(s, a, b, full);
   }
   function compareScores(s, first, second, full) {
-    const n = forecastCount;
+    const n = reviewCount(s);
     if (first.length !== n || second.length !== n) throw Error('Unpaired coach samples');
     const results = first.map((x, i) => [x, second[i]]);
     const capped = full && s.level !== 12 && s.levels.some((x) => x >= 10);
@@ -675,9 +689,17 @@ function createGD(packs) {
   function decision(g, background = false) {
     const state = g.s;
     let entry = decisions.get(state);
-    if (!entry || entry.leadSearch !== g.leadSearch) {
-      const args = [g.view(state.cur), g.trace.slice(), g.options(), undefined, g.leadSearch];
-      entry = { args, leadSearch: g.leadSearch };
+    if (!entry || entry.leadSearch !== g.leadSearch || entry.deepSearch !== g.deepSearch) {
+      const args = [
+        g.view(state.cur),
+        g.trace.slice(),
+        g.options(),
+        undefined,
+        g.leadSearch,
+        43,
+        g.deepSearch,
+      ];
+      entry = { args, leadSearch: g.leadSearch, deepSearch: g.deepSearch };
       decisions.set(state, entry);
       if (args[2].length === 1) entry.result = { stage: 'forced', before: 0, after: 0, worlds: 0 };
     }
@@ -703,6 +725,7 @@ function createGD(packs) {
       this.lv = lv;
       this.game = game;
       this.leadSearch = true;
+      this.deepSearch = true;
       this.log = [];
       this.trace = [];
       this.w.start(seed, lv, +game);
@@ -934,14 +957,13 @@ function createGD(packs) {
     return (
       total <= 33 ||
       (total <= 56 &&
-        s.hand.length <= 12 &&
-        !s.out.length &&
-        groupHand(s.hand, s.level).length <= 2)
+        (Math.min(...s.counts) <= 5 ||
+          (s.hand.length <= 12 && !s.out.length && groupHand(s.hand, s.level).length <= 2)))
     );
   }
   function forecastDeals(s, trace, n, salt = 0) {
     if (!useRollouts(s)) return sampleDeals(s, trace, salt);
-    if (!Number.isInteger(n) || n < 1 || n > 40) throw Error('Invalid forecast draw count');
+    if (!Number.isInteger(n) || n < 1 || n > 128) throw Error('Invalid forecast draw count');
     const total = s.counts.reduce((a, b) => a + b, 0);
     const late = total <= 22;
     const transfers = !!(s.tribute.length || s.anti);
@@ -1144,9 +1166,8 @@ function createGD(packs) {
     // Choose the estimator before the action. Crossing the boundary while
     // playing a move never changes the sample size for one branch alone.
     const late = useRollouts(s),
-      n = forecastCount;
-    const draw = late && scores ? null : forecastDeals(s, trace, n, late ? reviewSalt : 0),
-      x = observation(s, trace);
+      n = returning ? 32 : reviewCount(s);
+    const x = observation(s, trace);
     const before = !move && !raw && s.phase === 1;
     let basis,
       delta = 0;
@@ -1173,6 +1194,10 @@ function createGD(packs) {
         delta = actionTilt(s, trace, move, rows);
       }
     }
+    // Use the same V43 continuations for the table and its grade, including
+    // when the five-card finish trigger fires before the usual endgame cutoff.
+    if (late && !scores && move) scores = reviewScores(s, trace, move);
+    const draw = late && scores ? null : forecastDeals(s, trace, n, late ? reviewSalt : 0);
     const prob = [0, 0, 0, 0, 0, 0];
     let order = s.out;
     for (let i = 0; i < n; i++) {
@@ -1299,6 +1324,8 @@ function createGD(packs) {
     previewAction,
     reviewAction,
     compareScores,
+    reviewCount,
+    useRollouts,
     search,
     belief,
     rel,

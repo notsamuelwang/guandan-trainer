@@ -998,10 +998,23 @@ details p {
   padding: 0;
   transition: transform 0.11s;
 }
-.card > span {
-  font:
-    24px/1 Georgia,
-    serif;
+.card .pip svg,
+.card .footPip {
+  width: 100%;
+  height: 100%;
+  display: block;
+  fill: currentColor;
+  pointer-events: none;
+}
+.card .footPip {
+  display: none;
+}
+.mini .card > .pip {
+  flex: 0 0 48%;
+  width: 68%;
+}
+.mini.many .card > .pip {
+  width: 65%;
 }
 .card.red {
   color: #c1262a;
@@ -1583,24 +1596,30 @@ meter::-moz-meter-bar {
   font:
     700 18px/1 Georgia,
     serif;
-  font-size: min(55cqw, calc(var(--row) * 0.81), 26px);
+  font-size: min(54cqw, calc(var(--row) * 0.81), 26px);
   text-align: left;
-  align-items: baseline;
+  align-items: flex-start;
   flex-direction: row;
   justify-content: center;
-  gap: 1px;
+  gap: min(2cqw, 1px);
   padding-top: max(2px, calc((var(--row) - 1em) * 0.4));
   background: linear-gradient(150deg, #fffefa 35%, #f4eddb);
   box-shadow:
     inset 0 0 0 1px #00000035,
     0 -1px 4px #062b294d;
 }
-.pile .card > span {
-  font-size: 1em;
+.pile .card > .pip {
+  width: min(50cqw, calc(var(--row) * 0.78), 27px);
+  height: 1em;
+  flex-shrink: 0;
+}
+.pile[data-rank='8'] .card > .pip {
+  width: min(43cqw, calc(var(--row) * 0.74), 25px);
 }
 .pile[data-rank='8'] .card b {
-  letter-spacing: -0.08em;
-  font-size: 0.91em;
+  letter-spacing: -0.105em;
+  font-size: 0.9em;
+  margin-right: 0.04em;
 }
 .pile .card.joker {
   padding: 2px 0;
@@ -1612,16 +1631,14 @@ meter::-moz-meter-bar {
 .pile > button:not(:last-child) .jokerWord {
   height: 235%;
 }
-.pile > .card:last-child > span::after,
-.pile > button:last-child > .card > span::after {
+.pile > .card:last-child > .footPip,
+.pile > button:last-child > .card > .footPip {
   position: absolute;
-  font-size: min(80cqw, calc((var(--foot) - var(--row)) * 0.91), 44px);
-  line-height: 1;
-  right: 12%;
-  bottom: 8%;
-}
-.pile .card:last-child > span::after {
-  content: var(--pip);
+  display: block;
+  width: 78%;
+  left: 11%;
+  bottom: 7%;
+  height: min(78cqw, calc(var(--foot) - var(--row) - 8%), 46px);
 }
 .pile > [aria-pressed='true'] .card,
 .pile > .card[aria-pressed='true'] {
@@ -1638,9 +1655,6 @@ meter::-moz-meter-bar {
 .shape .rankPiles {
   --area: 182px;
   --foot: 62px;
-}
-.shape .pile > button:not(:last-child) .card > span::after {
-  content: none;
 }
 .shape .orderButton {
   font-size: 13px;
@@ -2837,11 +2851,8 @@ dialog .switch button {
   align-self: flex-start;
   flex-shrink: 0;
 }
-.pile .card.wild > span {
-  font-size: 0;
-}
-.pile .card.wild > span::after {
-  font-size: min(80cqw, calc((var(--foot) - var(--row)) * 0.91), 44px);
+.pile .card.wild > .pip {
+  display: none;
 }
 .spot .mini .wild i {
   height: 12px;
@@ -3402,5 +3413,63 @@ dialog .switch button {
   }
   .matchHands .matchScore small {
     font-size: 11px;
+  }
+}
+
+/* Keep all four plays visible until the player opens the hand review. */
+.handFinish .felt .turn {
+  font-size: clamp(14px, min(5cqw, 6cqh), 21px);
+  line-height: 1.2;
+  background: #062d29f5;
+  bottom: 5%;
+  padding: clamp(5px, 1.6cqh, 10px) 16px;
+  box-shadow: 0 3px 12px #001d1940;
+}
+.handFinish .turn.yours {
+  color: #ffe292;
+  border-color: #e8bf69;
+}
+.handFinish .turn b {
+  padding-left: 10px;
+  border-left: 1px solid #fff4cf50;
+}
+.handFinish .order {
+  padding: 10px 0;
+  margin-bottom: 6px;
+  border-block: 1px solid var(--stroke);
+}
+.handFinish .order > div {
+  flex: 1;
+}
+.handFinish .order > div + div {
+  border-left: 1px solid var(--stroke);
+}
+.handFinish .trail {
+  justify-content: space-between;
+  margin: 6px 0;
+}
+.handFinish .trail b {
+  text-align: right;
+  color: var(--ivory);
+}
+.handFinish .spot0 {
+  bottom: max(18%, calc(5% + 40px));
+}
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 650px) {
+  .atTable .boardWrap.handFinish {
+    grid-template-rows: auto 1fr auto auto;
+  }
+  .handFinish .order {
+    padding: 4px 0;
+    margin: 0;
+    grid-column: 1;
+  }
+  .handFinish .trail {
+    margin: 0;
+  }
+  .handFinish > .primary {
+    grid-column: 2;
+    min-height: 36px;
+    align-self: center;
   }
 }
