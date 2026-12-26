@@ -208,9 +208,10 @@ function close() {
   if (sheet.open) sheet.close();
   dialogName = '';
 }
-let updateReady = false,
+let updateReady = null,
   checkingUpdate = false,
-  untouched = true;
+  lastInput = -Infinity,
+  refreshTimer;
 function reloadButton() {
   return btn(
     'reload',
@@ -330,6 +331,7 @@ function home(to = tab) {
   app.innerHTML =
     header() + { play: lobby, learn: learnPage, history: historyPage, profile: profilePage }[tab]();
   window.scrollTo(0, 0);
+  scheduleRefresh();
 }
 
 const orderTitles = ['1st', '2nd', '3rd', '4th'];
@@ -3560,6 +3562,32 @@ let registration;
 function refreshButtons() {
   for (const b of document.querySelectorAll('.reloadApp')) b.outerHTML = reloadButton();
 }
+function canRefresh() {
+  return (
+    updateReady &&
+    !checkingUpdate &&
+    !document.hidden &&
+    navigator.onLine &&
+    view === 'home' &&
+    tab === 'play' &&
+    !sheet.open
+  );
+}
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  if (!canRefresh()) return;
+  // A tap should postpone an automatic reload, not disable it for the session.
+  const delay = Math.max(0, lastInput + 5000 - performance.now());
+  refreshTimer = setTimeout(() => {
+    if (!canRefresh()) return;
+    try {
+      // Guard against a stale CDN response during a deployment.
+      if (sessionStorage.getItem('guan-last-refresh') === updateReady) return;
+      sessionStorage.setItem('guan-last-refresh', updateReady);
+      location.reload();
+    } catch {}
+  }, delay);
+}
 function inspectVersion() {
   const current = sw?.controller;
   if (!current || !buildID) return;
@@ -3569,20 +3597,13 @@ function inspectVersion() {
     clearTimeout(timeout);
     ch.port1.close();
     if (current !== sw.controller || typeof data !== 'string') return;
-    updateReady = data !== buildID;
-    if (!updateReady) return;
-    if (untouched && view === 'home' && tab === 'play' && !sheet.open && !checkingUpdate) {
-      // Guard against a stale CDN response during a deployment.
-      try {
-        if (sessionStorage.getItem('guan-last-refresh') !== data) {
-          sessionStorage.setItem('guan-last-refresh', data);
-          location.reload();
-          return;
-        }
-      } catch {}
+    const ready = data === buildID ? null : data;
+    if (ready !== updateReady) {
+      updateReady = ready;
+      refreshButtons();
+      if (ready && view === 'table' && !sheet.open) toast('Update ready · Reload in Settings');
     }
-    refreshButtons();
-    if (view === 'table' && !sheet.open) toast('Update ready · Reload in Settings');
+    scheduleRefresh();
   };
   current.postMessage('guandan-version', [ch.port2]);
 }
@@ -3633,26 +3654,45 @@ async function reloadApp() {
     } else toast(error);
   }
 }
-for (const type of ['pointerdown', 'keydown'])
-  window.addEventListener(type, () => (untouched = false), { once: true });
 try {
   const resume = sessionStorage.getItem('guan-resume');
   sessionStorage.removeItem('guan-resume');
   if (['single', 'full'].includes(resume) && read(resume, null)) {
-    untouched = false;
     mode = resume;
     beginHand(resume === 'full', read(resume, null));
   }
 } catch {}
 if (sw) {
-  registration = sw.register('./sw.js', { updateViaCache: 'none' }).catch(() => null);
+  for (const type of ['pointerdown', 'keydown', 'change'])
+    window.addEventListener(
+      type,
+      () => {
+        lastInput = performance.now();
+        if (updateReady) scheduleRefresh();
+      },
+      true,
+    );
+  sheet.addEventListener('close', scheduleRefresh);
+  const register = () => sw.register('./sw.js', { updateViaCache: 'none' }).catch(() => null);
+  registration = register();
   sw.addEventListener('controllerchange', inspectVersion);
   inspectVersion();
+  let polling = false;
   const check = async () => {
-    inspectVersion();
-    const reg = await registration;
-    if (reg && navigator.onLine && !reg.installing) reg.update().catch(() => {});
+    if (polling || checkingUpdate || document.hidden || !navigator.onLine) return;
+    polling = true;
+    try {
+      inspectVersion();
+      const reg = await registration;
+      if (!reg) registration = register();
+      else if (!reg.installing && !reg.waiting) await reg.update();
+    } catch {
+      // A later check can retry after a network or deployment failure.
+    } finally {
+      polling = false;
+    }
   };
+  setInterval(check, 60_000);
   window.addEventListener('pageshow', (e) => {
     if (e.persisted) check();
   });
