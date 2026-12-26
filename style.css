@@ -3329,3 +3329,78 @@ dialog .switch button {
     font-size: 13px;
   }
 }
+
+/* Full-game history and hand-by-hand scorecard */
+.matchScore {
+  display: grid;
+  justify-items: end;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.matchScore b {
+  font-size: 17px;
+  color: var(--gold);
+}
+.matchScore b.muted {
+  color: var(--mild);
+}
+.matchResult {
+  text-align: center;
+  padding-block: 22px;
+  gap: 9px;
+  background:
+    radial-gradient(ellipse at 50% 0%, #37705a66, transparent 75%),
+    linear-gradient(130deg, #113f39, #082e2a);
+}
+.matchResult h1 {
+  font-size: clamp(28px, 7.5vw, 36px);
+}
+.matchLevels {
+  display: flex;
+  justify-content: center;
+  color: var(--mild);
+  font-weight: 600;
+  margin: 3px 0 8px;
+}
+.matchLevels span {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 20px;
+}
+.matchLevels span + span {
+  border-left: 1px solid var(--stroke);
+}
+.matchLevels strong {
+  color: var(--ivory);
+  font: 700 32px/1 var(--serif);
+}
+.matchLevels span:first-child strong {
+  color: var(--gold);
+}
+.matchResult .stats {
+  border-top: 1px solid var(--stroke);
+  padding-top: 11px;
+}
+.matchResult .stat strong {
+  color: var(--ivory);
+  font-size: 20px;
+}
+.matchHands h3 {
+  margin: 0 0 5px;
+}
+.matchHands .listing:last-child {
+  padding-bottom: 2px;
+}
+@media (max-width: 375px) {
+  .matchScore b {
+    font-size: 15px;
+  }
+  .matchLevels span {
+    padding: 0 14px;
+  }
+  .matchHands .matchScore small {
+    font-size: 11px;
+  }
+}

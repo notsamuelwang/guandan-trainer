@@ -2137,6 +2137,8 @@ function summary(rec, live = false) {
   const win = gain > 0,
     full = type === 'full',
     end = full && over;
+  const back = live ? 'tab:play' : full ? 'backMatch:' + rec.id : 'tab:history';
+  const backLabel = live ? 'Back to Play' : full ? 'Back to match' : 'Back to History';
   const title = rec.key
     ? topics[rec.notes[0].tag][0]
     : end
@@ -2156,12 +2158,13 @@ function summary(rec, live = false) {
     ? scoreLabel(ns[0].gap)
     : `${rec.practice ? 'Practice' : modes[type]} · ${full ? 'Hand ' + rec.round + ' · ' : ''}Level ${ranks[rec.lv]}`;
   app.innerHTML = `<main class="page stack">
- <header>${circle('tab:' + (live ? 'play' : 'history'), 'back', 'Back')}<span class="grow">${summaryText}</span>${live ? btn('tab:play', 'Done', 'thin') : ''}</header>
+ <header>${circle(back, 'back', backLabel)}<span class="grow">${summaryText}</span>${live ? btn('tab:play', 'Done', 'thin') : ''}</header>
  <h1>${title}</h1>
  ${rec.key ? '' : `<div class="box stack"><div class="row"><b class="gold">${win ? '+' : ''}${gain} team levels</b><b>${accuracy(ns.filter(unassisted))} accuracy</b></div><div class="order">${order.map((p, i) => `<div><small>${rec.out.length === 2 && i >= 2 ? 'Tied' : orderTitles[i]}</small><strong class="${rel(p, m) % 2 ? '' : 'gold'}">${who(p, m)}</strong></div>`).join('')}</div>${full ? `<div class="line"><p>Us · ${ranks[levels[0]]} &nbsp; Them · ${ranks[levels[1]]}</p>${rec.reset ? '<p>Three missed attempts at Ace. Level reset to 2.</p>' : ''}</div>` : ''}</div>`}
+ ${live && end && !rec.practice ? btn('match:' + rec.id, ic('trophy') + 'View match result', 'primary') : ''}
  ${rec.practice ? btn('returnBranch', 'Return to decision', 'primary') : ''}${!rec.key ? btn('replay', ic('history') + 'Replay hand', 'secondary') : ''}${again ? btn(again, again === 'nextHand' ? 'Next hand' : 'Deal again', 'primary') : ''}
  <section class="box decisions"><h3>Decision review</h3>${rec.undone?.length ? '<small>Undone moves and retries are excluded from accuracy.</small>' : ''}${decisionRows(rec)}</section>
- ${btn(live ? 'tab:play' : 'tab:history', live ? 'Back to Play' : 'Back to History', 'secondary')}</main>`;
+ ${btn(back, backLabel, 'secondary')}</main>`;
   window.scrollTo(0, 0);
 }
 function openReview(i, undone = false) {
@@ -2344,31 +2347,144 @@ function learnPage() {
  ${drills}
  <div class="box"><div class="kicker">Practice by skill</div>${keys.map((k) => row('drill:' + k, topics[k][2], topics[k][0], topics[k][1], `<small>${count(k)}/60</small>`)).join('')}</div></main>`;
 }
+// Every full-game save includes the previous hands, separated by nulls.
+// Check the actual move prefix as well as the seed so old saves can be
+// grouped without writing new records or joining divergent games.
+function followsHand(hand, next) {
+  const { seed, log } = hand.data;
+  if (
+    hand.over ||
+    !Number.isInteger(seed) ||
+    next?.seed !== seed ||
+    next.log?.[log.length] !== null
+  )
+    return false;
+  return log.every((move, i) => {
+    const other = next.log[i];
+    return move && other ? same(move, other) : move === other;
+  });
+}
+function groupMatches(hands, save = read('full', null)) {
+  const bySeed = new Map();
+  const list = [];
+  const ordered = hands
+    .filter((r) => r.type === 'full')
+    .sort((a, b) => a.round - b.round || a.date - b.date);
+  for (const hand of ordered) {
+    const seed = hand.data.seed;
+    if (!bySeed.has(seed)) bySeed.set(seed, []);
+    const games = bySeed.get(seed);
+    let game = games.find((g) => g.last.round < hand.round && followsHand(g.last, hand.data));
+    if (!game) {
+      game = { hands: [], date: hand.date };
+      games.push(game);
+      list.push(game);
+    }
+    game.hands.push(hand);
+    game.date = Math.max(game.date, hand.date);
+    game.last = hand;
+  }
+  for (const game of list) {
+    const { last } = game;
+    game.active = save?.round > last.round && followsHand(last, save);
+    game.label = last.over
+      ? last.gain > 0
+        ? 'Match won'
+        : 'Match lost'
+      : game.active
+        ? 'In progress'
+        : 'Incomplete match';
+  }
+  return list;
+}
+function matchLevels(hand) {
+  const us = hand.me % 2;
+  return [ranks[hand.levels[us]], ranks[hand.levels[1 - us]]];
+}
+const handCount = (n) => n + (n === 1 ? ' hand' : ' hands');
+function historyRow(r) {
+  if (r.hands) {
+    const { last, label } = r;
+    const [us, them] = matchLevels(last);
+    return row(
+      'match:' + last.id,
+      last.over ? 'trophy' : 'clock',
+      label,
+      timeLabel(r.date) + ' · ' + handCount(last.round),
+      `<span class="matchScore"><small>Us · Them</small><b>${us} – ${them}</b></span>`,
+    );
+  }
+  const puzzle = !!r.key;
+  return row(
+    'summary:' + r.id,
+    puzzle ? 'bulb' : 'layers',
+    puzzle ? topics[r.notes[0].tag][0] : 'Single hand · ' + ranks[r.lv],
+    timeLabel(r.date) + (r.retry ? ' · Retry' : '') + (r.help ? ' · Assisted' : ''),
+    puzzle
+      ? scoreLabel(r.notes[0].gap)
+      : `<b class="${r.gain > 0 ? 'gold' : 'muted'}">${r.gain > 0 ? '+' : ''}${r.gain}</b>`,
+  );
+}
+function matchHand(r) {
+  const [us, them] = matchLevels(r);
+  const win = r.gain > 0;
+  const place = 5 - Math.abs(r.gain);
+  const score = accuracy(r.notes.filter(unassisted));
+  return row(
+    'summary:' + r.id,
+    '',
+    `Hand ${r.round} · Level ${ranks[r.lv]}`,
+    `${win ? 'Us' : 'Them'} 1–${place}${score === '—' ? '' : ' · ' + score + ' accuracy'}${r.reset ? ' · Ace reset' : ''}`,
+    `<span class="matchScore"><b class="${win ? 'gold' : 'muted'}">${win ? '+' : '−'}${Math.abs(r.gain)}</b><small>Us ${us} · Them ${them}</small></span>`,
+  );
+}
+let matchScroll = 0,
+  historyScroll = 0,
+  matchHandId;
+function matchPage(id, back = false) {
+  const game = groupMatches(visibleRecords()).find((g) => g.hands.some((r) => r.id === id));
+  if (!game) return home('history');
+  if (!back) historyScroll = view === 'home' ? scrollY : 0;
+  const { hands, last, active, label, date } = game;
+  const [us, them] = matchLevels(last);
+  const won = hands.filter((r) => r.gain > 0).length;
+  const decisions = hands.flatMap((r) => r.notes.filter(unassisted));
+  const partial = hands.length !== last.round;
+  matchHandId = id;
+  view = 'match';
+  document.body.className = 'inside';
+  app.innerHTML = `<main class="page stack matchPage">
+    <header>${circle('matchHistory', 'back', 'Back to History')}<b class="grow">Full Game</b><small>${timeLabel(date)}</small></header>
+    <div class="box stack matchResult">
+      <div class="kicker">${handCount(last.round)}</div>
+      <h1>${label}</h1>
+      <div class="matchLevels" aria-label="${last.over ? 'Final' : 'Latest'} levels">
+        <span>Us <strong>${us}</strong></span><span>Them <strong>${them}</strong></span>
+      </div>
+      <div class="stats">${stat(won, 'Hands won') + stat(hands.length - won, 'Hands lost') + stat(accuracy(decisions), 'Accuracy')}</div>
+      ${partial ? `<small>Stats cover ${hands.length} of ${last.round} hands saved here.</small>` : ''}
+    </div>
+    ${active ? btn('resumeMatch:' + last.id, ic('play', true) + 'Resume game', 'primary') : ''}
+    <section class="box matchHands"><h3>Hand results</h3>${hands.map(matchHand).join('')}</section>
+    ${btn('matchHistory', 'Back to History', 'secondary')}
+  </main>`;
+  window.scrollTo(0, back ? matchScroll : 0);
+}
 function historyPage() {
   const filters = { all: 'All', single: 'Hands', full: 'Games' };
   if (puzzlesEnabled) filters.puzzle = 'Puzzles';
-  const list = visibleRecords().filter((r) => historyType === 'all' || r.type === historyType);
+  const rows = visibleRecords().filter((r) => historyType === 'all' || r.type === historyType);
+  const list = [...rows.filter((r) => r.type !== 'full'), ...groupMatches(rows)].sort(
+    (a, b) => b.date - a.date,
+  );
+  const empty =
+    historyType === 'full'
+      ? 'Finish the first hand of a full game to see the match here.'
+      : 'Completed hands will appear here. Open one to review your decisions.';
   return `<main class="page stack"><div class="row heading"><h1>History</h1>${btn('export', 'Export', 'thin')}</div>
  ${seg('history', filters, historyType)}
  <div class="box">${
-   list
-     .slice(0, histLimit)
-     .map((r) => {
-       const puzzle = !!r.key;
-       return row(
-         'summary:' + r.id,
-         puzzle ? 'bulb' : r.type === 'full' ? 'trophy' : 'layers',
-         puzzle
-           ? topics[r.notes[0].tag][0]
-           : (r.type === 'full' ? 'Game · Hand ' + r.round : 'Single hand') + ' · ' + ranks[r.lv],
-         timeLabel(r.date) + (r.retry ? ' · Retry' : '') + (r.help ? ' · Assisted' : ''),
-         puzzle
-           ? scoreLabel(r.notes[0].gap)
-           : `<b class="${r.gain > 0 ? 'gold' : 'muted'}">${r.gain > 0 ? '+' : ''}${r.gain}</b>`,
-       );
-     })
-     .join('') ||
-   '<p class="muted">Completed hands will appear here. Open one to review your decisions.</p>'
+   list.slice(0, histLimit).map(historyRow).join('') || `<p class="muted">${empty}</p>`
  }
  ${list.length > histLimit ? btn('more', 'Show more', 'thin wide') : ''}</div>${btn('import', 'Import history', 'thin')}</main>`;
 }
@@ -2577,6 +2693,10 @@ function updateAccount(msg = '') {
   if ($('account')) $('account').innerHTML = cloudPanel();
 }
 function refreshRecords() {
+  if (view === 'match') {
+    matchScroll = scrollY;
+    return matchPage(matchHandId, true);
+  }
   if (view === 'home' && !sheet.open && ['profile', 'history', 'learn'].includes(tab)) {
     const y = scrollY;
     home(tab);
@@ -3067,7 +3187,25 @@ async function dispatch(action) {
     case 'returnBranch':
       returnBranch();
       break;
+    case 'match':
+    case 'backMatch':
+      matchPage(v, a === 'backMatch');
+      break;
+    case 'matchHistory':
+      home('history');
+      window.scrollTo(0, historyScroll);
+      break;
+    case 'resumeMatch': {
+      const save = read('full', null);
+      const hand = visibleRecords().find((r) => r.type === 'full' && r.id === v);
+      if (!hand || !followsHand(hand, save)) return matchPage(v);
+      mode = 'full';
+      savePref();
+      beginHand(true, save);
+      break;
+    }
     case 'summary': {
+      if (view === 'match') matchScroll = scrollY;
       const r = visibleRecords().find((x) => x.id === v);
       if (r) {
         summary(r);
