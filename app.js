@@ -241,7 +241,7 @@ function settings() {
   modal(
     'Settings',
     `<div class="stack"><label class="small">Player name<input id="name" class="field" maxlength="20" value="${esc(pref.name)}"></label>
- <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('countHelper', 'Count helper', 'layers', 'Jokers, wilds, other level cards and aces') + toggle('deepSearch', 'Deep search', 'chart', 'Check up to 128 deals for hints and bots. Turns may take longer.') + toggle('leadSearch', 'Bomb search', 'layers', 'Compare spending or saving a bomb on some leads with 6–12 cards') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
+ <div>${toggle('coach', 'Coach', 'bulb', 'Pause on Inaccuracy or worse') + toggle('countHelper', 'Count helper', 'layers', 'Jokers, wilds, other level cards and aces') + toggle('deepSearch', 'Deep search', 'chart', 'Check up to 128 deals for hints and bots. Turns may take longer.') + toggle('leadSearch', 'Bomb search', 'layers', 'With 6–12 cards left, test whether to lead with a bomb or straight flush now or save it for later.') + toggle('sound', 'Sound', 'sound') + toggle('touch', 'Haptics', 'spark', 'On supported devices') + toggle('auto', 'Auto-pass', 'flip', 'Only when there’s no legal reply')}</div>
  <div class="stack"><b>Card order</b>${seg('layout', sortNames, sortBy)}</div>
  ${timingPicker('speed', 'Time between bot plays', playDelays)}
  ${timingPicker('passSpeed', 'Time before bot passes', passDelays)}

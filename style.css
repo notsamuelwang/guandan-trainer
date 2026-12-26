@@ -1555,8 +1555,10 @@ meter::-moz-meter-bar {
 }
 /* Equal ranks share a column. The exposed part of each card is its full tap target. */
 .rankPiles {
-  /* Only the exposed part of a card is a column. Leave the last card whole. */
-  --slot: min(55px, 11vw, calc(100% / (var(--cols) + 0.28)));
+  /* The next column starts at the center of the large suit. */
+  --overhang: 0.4;
+  --exposed: calc(100% / (1 + var(--overhang)));
+  --slot: min(var(--max-slot, min(55px, 11vw)), calc(100% / (var(--cols) + var(--overhang))));
   --step: clamp(22px, 3.7dvh, 36px);
   --foot: clamp(48px, 8.4dvh, 92px);
   --area: clamp(118px, 20dvh, 208px);
@@ -1571,15 +1573,16 @@ meter::-moz-meter-bar {
   touch-action: none;
 }
 .pile {
-  width: calc(1.28 * var(--slot));
+  width: calc((1 + var(--overhang)) * var(--slot));
   flex: none;
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   container-type: inline-size;
 }
 .pile + .pile {
-  margin-left: calc(-0.28 * var(--slot));
+  margin-left: calc(-1 * var(--overhang) * var(--slot));
 }
 .pile > *,
 .pile > button > .card {
@@ -1602,13 +1605,13 @@ meter::-moz-meter-bar {
   font:
     700 18px/1 Georgia,
     serif;
-  font-size: min(42cqw, calc(var(--row) * 0.81), 26px);
+  font-size: min(38cqw, calc(var(--row) * 0.81), 26px);
   text-align: left;
   align-items: flex-start;
   flex-direction: row;
   justify-content: center;
   gap: min(1.5cqw, 1px);
-  padding-right: 21.875%;
+  padding-right: calc(100% - var(--exposed, 78.125%));
   padding-top: max(2px, calc((min(var(--row), 80cqw) - 1em) * 0.4));
   background: linear-gradient(150deg, #fffefa 35%, #f4eddb);
   box-shadow:
@@ -1616,12 +1619,12 @@ meter::-moz-meter-bar {
     0 -1px 4px #062b294d;
 }
 .pile .card > .pip {
-  width: min(39cqw, calc(var(--row) * 0.78), 27px);
+  width: min(35.5cqw, calc(var(--row) * 0.78), 27px);
   height: 1em;
   flex-shrink: 0;
 }
 .pile[data-rank='8'] .card > .pip {
-  width: min(34cqw, calc(var(--row) * 0.74), 25px);
+  width: min(31cqw, calc(var(--row) * 0.74), 25px);
 }
 .pile[data-rank='8'] .card b {
   letter-spacing: -0.105em;
@@ -1634,11 +1637,11 @@ meter::-moz-meter-bar {
   overflow: hidden;
 }
 .rankPiles .jokerWord {
-  width: 32%;
+  width: 29%;
 }
 .rankPiles .jokerDragon {
-  width: 40%;
-  right: 23%;
+  width: 37%;
+  right: 29%;
 }
 /* A second copy covers the bottom of the first, leaving J and O visible. */
 .pile > .joker:not(:last-child) .jokerWord,
@@ -1649,10 +1652,11 @@ meter::-moz-meter-bar {
 .pile > button:last-child > .card > .footPip {
   position: absolute;
   display: block;
-  width: 65%;
-  left: 11%;
-  bottom: 7%;
-  height: min(65cqw, calc(var(--foot) - min(var(--row), 80cqw) - 8%), 46px);
+  width: 54%;
+  left: var(--exposed);
+  transform: translateX(-50%);
+  bottom: 10%;
+  height: min(54cqw, calc(var(--foot) - min(var(--row), 80cqw) - 11%), 46px);
 }
 .onTable .exchangeFace {
   --foot: clamp(40px, 20cqh, 68px);
@@ -1661,8 +1665,10 @@ meter::-moz-meter-bar {
   text-shadow: none;
 }
 .onTable .exchangeFace .card .footPip {
-  left: 22%;
+  left: 57%;
+  bottom: 7%;
   width: 70%;
+  height: 49%;
 }
 .pile > [aria-pressed='true'] .card,
 .pile > .card[aria-pressed='true'] {
@@ -1674,7 +1680,7 @@ meter::-moz-meter-bar {
   border-radius: 5px;
 }
 .pile > button:disabled {
-  opacity: 0.94;
+  opacity: 1;
 }
 .shape .rankPiles {
   --area: 182px;
@@ -2085,7 +2091,7 @@ button.returnRow:hover {
     min-height: 30px;
   }
   .rankPiles {
-    --slot: min(42px, calc(100% / (var(--cols) + 0.28)));
+    --max-slot: 42px;
   }
 }
 @media (max-width: 360px) {
@@ -2322,7 +2328,7 @@ dialog .switch button {
   .atTable .boardWrap .rankPiles {
     --area: clamp(72px, 23dvh, 115px);
     --step: 20px;
-    --foot: 42px;
+    --foot: clamp(42px, 14dvh, 64px);
     --row: min(22px, max(16px, calc((var(--area) - var(--foot) + 10px) / max(1, var(--rows) - 1))));
     padding-block: 3px 0;
   }
@@ -2775,7 +2781,7 @@ dialog .switch button {
   border-top: 1px solid var(--stroke);
 }
 .after .rankPiles {
-  --slot: min(37px, calc(100% / (var(--cols) + 0.28)));
+  --max-slot: 37px;
   --foot: clamp(42px, 12vw, 58px);
   --step: 23px;
   --area: 0px;
@@ -2784,7 +2790,7 @@ dialog .switch button {
   touch-action: pan-y;
 }
 .after .pile .card {
-  font-size: min(42cqw, 16px);
+  font-size: min(38cqw, 16px);
 }
 .after .groupExample {
   margin-top: 5px;
@@ -2864,7 +2870,7 @@ dialog .switch button {
   z-index: 1;
 }
 .pile .card.wild i {
-  --d: min(34cqw, calc(var(--row) * 0.75), 21px);
+  --d: min(31cqw, calc(var(--row) * 0.75), 21px);
   width: var(--d);
   height: var(--d);
   font-size: calc(var(--d) * 0.8);
